@@ -1,0 +1,14 @@
+[
+  {
+    "hostname": "WIN01",
+    "os": "Windows",
+    "firewall_enabled": false,
+    "disk_free_percent": 18
+  },
+  {
+    "hostname": "WIN02",
+    "os": "Windows",
+    "firewall_enabled": true,
+    "disk_free_percent": 35
+  }
+]

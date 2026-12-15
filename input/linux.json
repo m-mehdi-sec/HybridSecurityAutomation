@@ -1,0 +1,1 @@
+[{"hostname":"LINUX01","os":"Linux","firewall_enabled":true,"disk_free_percent":28},{"hostname":"LINUX02","os":"Linux","firewall_enabled":false,"disk_free_percent":12}]

@@ -1,0 +1,30 @@
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Virtual environments
+.venv/
+venv/
+
+# Generated reports
+output/
+
+# Temporary and backup files
+*.bak
+*.tmp
+*.log
+
+# Environment variables and secrets
+.env
+.env.*
+*.pem
+*.key
+
+# Local editor settings
+.vscode/
+.idea/
+
+# Operating system files
+.DS_Store
+Thumbs.db
+desktop.ini
