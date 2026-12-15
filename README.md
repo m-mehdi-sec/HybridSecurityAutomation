@@ -63,8 +63,6 @@ flowchart TD
 
 ```text
 HybridSecurityAutomation/
-├── assets/
-│   └── linkedin.svg
 ├── input/
 │   ├── linux.json
 │   └── windows.json
@@ -92,7 +90,6 @@ The output directory and security report are generated at runtime and excluded f
 | [windows.json](input/windows.json) | Simulated Windows system data |
 | [DEVELOPMENT.md](DEVELOPMENT.md) | Development process and technical documentation |
 | [.gitignore](.gitignore) | Git exclusion rules |
-| [linkedin.svg](assets/linkedin.svg) | LinkedIn profile badge |
 
 ## JSON Data Contract
 
