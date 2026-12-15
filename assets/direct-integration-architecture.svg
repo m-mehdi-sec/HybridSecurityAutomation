@@ -1,0 +1,115 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="700" viewBox="0 0 800 700">
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#8b949e"/>
+    </marker>
+  </defs>
+
+  <rect x="1" y="1" width="798" height="698" rx="18" fill="#0d1117" stroke="#30363d"/>
+
+  <g font-family="Segoe UI, Arial, sans-serif">
+
+    <!-- Header -->
+    <text x="400" y="36" fill="#e6edf3" font-size="23" font-weight="bold" text-anchor="middle">Direct Integration Architecture</text>
+    <text x="400" y="58" fill="#8b949e" font-size="12" letter-spacing="2" text-anchor="middle">HYBRID SECURITY AUTOMATION</text>
+
+    <!-- Python orchestration -->
+    <rect x="150" y="80" width="500" height="90" rx="12" fill="#342b19" stroke="#a8863b"/>
+    <text x="400" y="109" fill="#fde68a" font-size="21" font-weight="bold" text-anchor="middle">Python Orchestrator</text>
+    <text x="400" y="132" fill="#fef3c7" font-size="14" text-anchor="middle">main.py --direct</text>
+    <text x="400" y="152" fill="#d4b978" font-size="12" text-anchor="middle">subprocess.run() | Exit status | Timeout</text>
+
+    <!-- Process execution -->
+    <g stroke="#8b949e" stroke-width="1.8" fill="none" marker-end="url(#arrow)">
+      <path d="M280 170 V194 H210 V222"/>
+      <path d="M520 170 V194 H590 V222"/>
+    </g>
+    <text x="400" y="200" fill="#94a3b8" font-size="12" text-anchor="middle">Process Execution</text>
+
+    <!-- Bash collector -->
+    <rect x="40" y="230" width="340" height="105" rx="12" fill="#142d24" stroke="#3b9567"/>
+    <g fill="none" stroke="#86efac" stroke-width="2.5" stroke-linejoin="round">
+      <rect x="62" y="253" width="54" height="38" rx="4"/>
+      <path d="M55 299 H123 L116 292 H62 Z"/>
+      <path d="M74 264 L82 271 L74 278 M88 278 H104"/>
+    </g>
+    <text x="140" y="261" fill="#86efac" font-size="21" font-weight="bold">Bash</text>
+    <text x="140" y="284" fill="#d1fae5" font-size="15">Linux Security Data</text>
+    <text x="140" y="307" fill="#83b49a" font-size="12">collect_linux.sh</text>
+
+    <!-- PowerShell collector -->
+    <rect x="420" y="230" width="340" height="105" rx="12" fill="#142940" stroke="#427cb6"/>
+    <g fill="#93c5fd">
+      <path d="M445 258 L466 255 V277 H445 Z"/>
+      <path d="M470 254 L494 250 V277 H470 Z"/>
+      <path d="M445 281 H466 V303 L445 300 Z"/>
+      <path d="M470 281 H494 V308 L470 304 Z"/>
+    </g>
+    <text x="520" y="261" fill="#93c5fd" font-size="21" font-weight="bold">PowerShell</text>
+    <text x="520" y="284" fill="#dbeafe" font-size="15">Windows Security Data</text>
+    <text x="520" y="307" fill="#8aafcf" font-size="12">collect_windows.ps1</text>
+
+    <!-- Captured output -->
+    <g stroke="#8b949e" stroke-width="1.8" fill="none" marker-end="url(#arrow)">
+      <path d="M210 335 V362"/>
+      <path d="M590 335 V362"/>
+    </g>
+
+    <rect x="80" y="370" width="260" height="62" rx="9" fill="#1c2532" stroke="#64748b"/>
+    <rect x="460" y="370" width="260" height="62" rx="9" fill="#1c2532" stroke="#64748b"/>
+
+    <text x="105" y="407" fill="#cbd5e1" font-size="24" font-weight="bold">{ }</text>
+    <text x="150" y="394" fill="#e2e8f0" font-size="15" font-weight="bold">Linux JSON Output</text>
+    <text x="150" y="414" fill="#94a3b8" font-size="12">stdout | 2 system objects</text>
+
+    <text x="485" y="407" fill="#cbd5e1" font-size="24" font-weight="bold">{ }</text>
+    <text x="530" y="394" fill="#e2e8f0" font-size="15" font-weight="bold">Windows JSON Output</text>
+    <text x="530" y="414" fill="#94a3b8" font-size="12">stdout | 2 system objects</text>
+
+    <!-- JSON parsing -->
+    <g stroke="#8b949e" stroke-width="1.8" fill="none">
+      <path d="M210 432 V451 H400"/>
+      <path d="M590 432 V451 H400"/>
+      <path d="M400 451 V477" marker-end="url(#arrow)"/>
+    </g>
+    <rect x="280" y="439" width="240" height="24" rx="6" fill="#0d1117"/>
+    <text x="400" y="455" fill="#94a3b8" font-size="12" text-anchor="middle">Captured JSON | json.loads()</text>
+
+    <!-- Python analysis -->
+    <rect x="65" y="485" width="670" height="88" rx="12" fill="#342b19" stroke="#a8863b"/>
+    <text x="400" y="512" fill="#fde68a" font-size="21" font-weight="bold" text-anchor="middle">Python Security Engine</text>
+
+    <g fill="#ffffff" fill-opacity="0.05" stroke="#a8863b" stroke-opacity="0.7">
+      <rect x="85" y="528" width="200" height="32" rx="6"/>
+      <rect x="300" y="528" width="200" height="32" rx="6"/>
+      <rect x="515" y="528" width="200" height="32" rx="6"/>
+    </g>
+    <g fill="#fef3c7" font-size="13" text-anchor="middle">
+      <text x="185" y="548">Data Validation</text>
+      <text x="400" y="548">Rule Analysis</text>
+      <text x="615" y="548">Severity Classification</text>
+    </g>
+
+    <!-- Report connection -->
+    <path d="M400 573 V595" stroke="#8b949e" stroke-width="1.8" fill="none" marker-end="url(#arrow)"/>
+
+    <!-- Security report -->
+    <rect x="120" y="603" width="560" height="75" rx="12" fill="#161b22" stroke="#484f58"/>
+
+    <g fill="none" stroke="#c9d1d9" stroke-width="1.8" stroke-linejoin="round">
+      <path d="M145 615 H166 L179 628 V666 H145 Z M166 615 V628 H179"/>
+      <path d="M152 637 H172 M152 645 H172 M152 653 H166"/>
+    </g>
+
+    <text x="200" y="625" fill="#e6edf3" font-size="17" font-weight="bold">Security Report</text>
+    <text x="200" y="645" fill="#8b949e" font-size="12">security_report.txt</text>
+    <text x="200" y="663" fill="#c9d1d9" font-size="12">4 systems | 4 findings</text>
+
+    <rect x="450" y="625" width="85" height="32" rx="6" fill="#f85149" fill-opacity="0.12" stroke="#f85149"/>
+    <text x="492.5" y="646" fill="#ff7b72" font-size="13" font-weight="bold" text-anchor="middle">2 HIGH</text>
+
+    <rect x="545" y="625" width="115" height="32" rx="6" fill="#d29922" fill-opacity="0.12" stroke="#d29922"/>
+    <text x="602.5" y="646" fill="#e3b341" font-size="13" font-weight="bold" text-anchor="middle">2 WARNING</text>
+
+  </g>
+</svg>

@@ -35,29 +35,11 @@ configurations are modified.
 
 ### File-Based Integration
 
-```mermaid
-flowchart TD
-    A[Bash Collector] --> B[linux.json]
-    C[PowerShell Collector] --> D[windows.json]
-    B --> E[Python Engine]
-    D --> E
-    E --> F[Data Validation]
-    F --> G[Security Rules]
-    G --> H[Security Report]
-```
+![File-Based Architecture](assets/file-based-architecture.svg)
 
 ### Direct Integration
 
-```mermaid
-flowchart TD
-    A[Python Orchestrator] --> B[Bash Collector]
-    A --> C[PowerShell Collector]
-    B --> D[JSON stdout]
-    C --> D
-    D --> E[Data Validation]
-    E --> F[Security Analysis]
-    F --> G[Security Report]
-```
+![Direct Integration Architecture](assets/direct-integration-architecture.svg)
 
 ## Project Structure
 
