@@ -1,0 +1,218 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="1440" viewBox="0 0 800 1440">
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#8b949e"/>
+    </marker>
+    <marker id="arrow-gold" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#a8863b"/>
+    </marker>
+    <marker id="arrow-green" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#3b9567"/>
+    </marker>
+    <marker id="arrow-blue" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#427cb6"/>
+    </marker>
+    <marker id="arrow-start-green" markerWidth="8" markerHeight="8" refX="1" refY="4" orient="auto">
+      <path d="M8 0 L0 4 L8 8 Z" fill="#3b9567"/>
+    </marker>
+    <marker id="arrow-start-blue" markerWidth="8" markerHeight="8" refX="1" refY="4" orient="auto">
+      <path d="M8 0 L0 4 L8 8 Z" fill="#427cb6"/>
+    </marker>
+  </defs>
+
+  <rect x="1" y="1" width="798" height="1438" rx="18" fill="#0d1117" stroke="#30363d"/>
+
+  <g font-family="Segoe UI, Arial, sans-serif">
+    <text x="400" y="36" fill="#e6edf3" font-size="23" font-weight="bold" text-anchor="middle">Live Collection Architecture</text>
+    <text x="400" y="59" fill="#8b949e" font-size="12" letter-spacing="2" text-anchor="middle">HYBRID SECURITY AUTOMATION</text>
+
+    <!-- Central management host and live orchestration -->
+    <rect x="20" y="82" width="760" height="454" rx="14" fill="#111820" stroke="#30363d"/>
+    <text x="400" y="108" fill="#c9d1d9" font-size="15" font-weight="bold" text-anchor="middle">Central Management Host | Windows 11 Pro</text>
+
+    <rect x="44" y="124" width="712" height="124" rx="12" fill="#342b19" stroke="#a8863b"/>
+    <text x="400" y="151" fill="#fde68a" font-size="19" font-weight="bold" text-anchor="middle">Python Orchestrator</text>
+    <text x="400" y="173" fill="#fef3c7" font-size="13" text-anchor="middle">main.py --live</text>
+
+    <g fill="#ffffff" fill-opacity="0.04" stroke="#a8863b" stroke-opacity="0.7">
+      <rect x="65" y="190" width="160" height="44" rx="6"/>
+      <rect x="235" y="190" width="160" height="44" rx="6"/>
+      <rect x="405" y="190" width="160" height="44" rx="6"/>
+      <rect x="575" y="190" width="160" height="44" rx="6"/>
+    </g>
+    <g fill="#fef3c7" font-size="11.5" text-anchor="middle">
+      <text x="145" y="207"><tspan x="145">Validate output paths</tspan><tspan x="145" dy="15">before authentication</tspan></text>
+      <text x="315" y="207"><tspan x="315">Remove stale live JSON</tspan><tspan x="315" dy="15">and previous live report</tspan></text>
+      <text x="485" y="207"><tspan x="485">Run collectors in order</tspan><tspan x="485" dy="15">Linux, then Windows</tspan></text>
+      <text x="655" y="207"><tspan x="655">Check exit status</tspan><tspan x="655" dy="15">and fresh output files</tspan></text>
+    </g>
+    <g stroke="#a8863b" stroke-width="1.5" fill="none" marker-end="url(#arrow-gold)">
+      <path d="M225 212 H233"/>
+      <path d="M395 212 H403"/>
+      <path d="M565 212 H573"/>
+    </g>
+
+    <g stroke="#a8863b" stroke-width="1.7" fill="none" marker-end="url(#arrow-gold)">
+      <path d="M215 248 V284"/>
+      <path d="M585 248 V284"/>
+    </g>
+    <!-- Bash collector -->
+    <rect x="45" y="292" width="340" height="126" rx="11" fill="#142d24" stroke="#3b9567"/>
+    <g fill="none" stroke="#86efac" stroke-width="2.2" stroke-linejoin="round">
+      <rect x="65" y="315" width="39" height="29" rx="3"/>
+      <path d="M60 350 H109 L104 345 H65 Z"/>
+      <path d="M74 322 L80 329 L74 336 M85 336 H97"/>
+    </g>
+    <text x="118" y="321" fill="#86efac" font-size="17" font-weight="bold">Bash Collector</text>
+    <text x="118" y="343" fill="#d1fae5" font-size="12">collect_linux_live.sh</text>
+    <text x="65" y="374" fill="#b9ddc9" font-size="12">SSH | read-only collection</text>
+    <text x="65" y="399" fill="#83b49a" font-size="10.5">Writes local/linux_live.json</text>
+    <rect x="282" y="305" width="84" height="22" rx="5" fill="#3b9567" fill-opacity="0.16" stroke="#3b9567"/>
+    <text x="324" y="320" fill="#86efac" font-size="10" font-weight="bold" text-anchor="middle">READ ONLY</text>
+
+    <!-- PowerShell collector -->
+    <rect x="415" y="292" width="340" height="126" rx="11" fill="#142940" stroke="#427cb6"/>
+    <g fill="#93c5fd">
+      <path d="M435 316 L451 313 V329 H435 Z"/>
+      <path d="M455 312 L473 309 V329 H455 Z"/>
+      <path d="M435 333 H451 V350 L435 348 Z"/>
+      <path d="M455 333 H473 V352 L455 350 Z"/>
+    </g>
+    <text x="480" y="321" fill="#93c5fd" font-size="17" font-weight="bold">PowerShell Collector</text>
+    <text x="486" y="343" fill="#dbeafe" font-size="12">collect_windows_live.ps1</text>
+    <text x="435" y="374" fill="#bdd5ed" font-size="12">PowerShell Direct | read-only</text>
+    <text x="435" y="399" fill="#8aafcf" font-size="10.5">Writes local/windows_live.json</text>
+    <rect x="663" y="305" width="84" height="22" rx="5" fill="#427cb6" fill-opacity="0.18" stroke="#427cb6"/>
+    <text x="705" y="320" fill="#93c5fd" font-size="10" font-weight="bold" text-anchor="middle">READ ONLY</text>
+
+    <!-- Private configuration input -->
+    <g stroke="#8b949e" stroke-width="1.5" stroke-dasharray="5 4" fill="none" marker-end="url(#arrow)">
+      <path d="M295 466 H260 V418"/>
+      <path d="M505 466 H540 V418"/>
+    </g>
+    <rect x="295" y="444" width="210" height="70" rx="9" fill="#1c2532" stroke="#64748b"/>
+    <g fill="none" stroke="#cbd5e1" stroke-width="1.6" stroke-linejoin="round">
+      <rect x="313" y="461" width="13" height="12" rx="2"/>
+      <path d="M316 461 V457 A3.5 3.5 0 0 1 323 457 V461"/>
+    </g>
+    <text x="335" y="465" fill="#e2e8f0" font-size="12" font-weight="bold">Private collector config</text>
+    <text x="313" y="486" fill="#cbd5e1" font-size="12">local/live_config.json</text>
+    <text x="313" y="503" fill="#94a3b8" font-size="10.5">Credentials requested interactively</text>
+
+    <!-- Hyper-V lab -->
+    <rect x="20" y="558" width="760" height="292" rx="14" fill="#101820" stroke="#30363d"/>
+    <!-- Remote communication arrows are painted over the panel background and under its contents -->
+    <g fill="none" stroke-width="2" stroke-dasharray="7 5">
+      <path d="M215 418 V632" stroke="#3b9567" marker-start="url(#arrow-start-green)" marker-end="url(#arrow-green)"/>
+      <path d="M585 418 V632" stroke="#427cb6" marker-start="url(#arrow-start-blue)" marker-end="url(#arrow-blue)"/>
+    </g>
+    <text x="400" y="586" fill="#c9d1d9" font-size="16" font-weight="bold" text-anchor="middle">Microsoft Hyper-V Lab</text>
+    <text x="400" y="605" fill="#8b949e" font-size="11" text-anchor="middle">Configured remote systems | read-only collection</text>
+
+    <rect x="45" y="632" width="340" height="132" rx="10" fill="#142d24" stroke="#3b9567"/>
+    <g fill="none" stroke="#86efac" stroke-width="1.8" stroke-linejoin="round">
+      <rect x="63" y="650" width="27" height="18" rx="2"/>
+      <rect x="63" y="673" width="27" height="18" rx="2"/>
+      <circle cx="69" cy="659" r="1.5" fill="#86efac"/>
+      <circle cx="69" cy="682" r="1.5" fill="#86efac"/>
+      <path d="M75 659 H85 M75 682 H85"/>
+    </g>
+    <text x="102" y="657" fill="#86efac" font-size="16" font-weight="bold">Ubuntu Server</text>
+    <text x="63" y="710" fill="#d1fae5" font-size="11.5">SSH | interactive key passphrase and sudo</text>
+    <text x="63" y="733" fill="#b9ddc9" font-size="11.5">Collect: hostname | UFW status</text>
+    <text x="63" y="751" fill="#b9ddc9" font-size="11.5">Root filesystem disk availability</text>
+
+    <rect x="415" y="632" width="340" height="132" rx="10" fill="#142940" stroke="#427cb6"/>
+    <g fill="#93c5fd">
+      <path d="M434 651 L447 649 V663 H434 Z"/>
+      <path d="M451 648 L466 646 V663 H451 Z"/>
+      <path d="M434 667 H447 V681 L434 679 Z"/>
+      <path d="M451 667 H466 V683 L451 681 Z"/>
+    </g>
+    <text x="478" y="657" fill="#93c5fd" font-size="16" font-weight="bold">Windows 11 Endpoint</text>
+    <text x="433" y="710" fill="#dbeafe" font-size="11.5">PowerShell Direct | interactive credentials</text>
+    <text x="433" y="733" fill="#bdd5ed" font-size="11.5">Collect: hostname | Domain/Private/Public profiles</text>
+    <text x="433" y="751" fill="#bdd5ed" font-size="11.5">Firewall state | C: volume disk availability</text>
+
+    <rect x="45" y="780" width="242" height="48" rx="8" fill="#1c2532" stroke="#64748b"/>
+    <g fill="none" stroke="#cbd5e1" stroke-width="1.6" stroke-linejoin="round">
+      <path d="M61 793 H83 V815 H61 Z M61 800 H83 M61 807 H83"/>
+      <circle cx="66" cy="797" r="1" fill="#cbd5e1"/>
+      <circle cx="66" cy="804" r="1" fill="#cbd5e1"/>
+      <circle cx="66" cy="811" r="1" fill="#cbd5e1"/>
+    </g>
+    <text x="94" y="800" fill="#e2e8f0" font-size="12" font-weight="bold">OPNsense Firewall</text>
+    <text x="94" y="817" fill="#94a3b8" font-size="10.5">Supporting lab infrastructure</text>
+    <text x="310" y="797" fill="#c9d1d9" font-size="11.5">Not a monitored endpoint</text>
+    <text x="310" y="816" fill="#8b949e" font-size="11.5">Not a required transit point for SSH</text>
+
+    <text x="400" y="873" fill="#8b949e" font-size="12" font-weight="bold" text-anchor="middle">Same Central Management Host | Local data and report processing</text>
+
+    <!-- Each collector persists its result to the corresponding local JSON file -->
+    <rect x="45" y="884" width="340" height="90" rx="10" fill="#1c2532" stroke="#64748b"/>
+    <text x="67" y="919" fill="#cbd5e1" font-size="22" font-weight="bold">{ }</text>
+    <text x="111" y="910" fill="#e2e8f0" font-size="14" font-weight="bold">Linux JSON Output</text>
+    <text x="111" y="932" fill="#cbd5e1" font-size="12">local/linux_live.json</text>
+    <text x="111" y="954" fill="#94a3b8" font-size="10.5">One system object | Git-ignored</text>
+
+    <rect x="415" y="884" width="340" height="90" rx="10" fill="#1c2532" stroke="#64748b"/>
+    <text x="437" y="919" fill="#cbd5e1" font-size="22" font-weight="bold">{ }</text>
+    <text x="481" y="910" fill="#e2e8f0" font-size="14" font-weight="bold">Windows JSON Output</text>
+    <text x="481" y="932" fill="#cbd5e1" font-size="12">local/windows_live.json</text>
+    <text x="481" y="954" fill="#94a3b8" font-size="10.5">One system object | Git-ignored</text>
+
+    <!-- Data is loaded from both files before validation and analysis -->
+    <g stroke="#8b949e" stroke-width="1.7" fill="none" marker-end="url(#arrow)">
+      <path d="M215 974 V1008"/>
+      <path d="M585 974 V1008"/>
+    </g>
+    <rect x="40" y="1008" width="720" height="165" rx="12" fill="#342b19" stroke="#a8863b"/>
+    <text x="400" y="1037" fill="#fde68a" font-size="18" font-weight="bold" text-anchor="middle">Python Validation and Security Analysis</text>
+    <text x="400" y="1057" fill="#d4b978" font-size="11.5" text-anchor="middle">main.py --live | one Linux system + one Windows system</text>
+
+    <g fill="#ffffff" fill-opacity="0.04" stroke="#a8863b" stroke-opacity="0.7">
+      <rect x="55" y="1073" width="160" height="72" rx="7"/>
+      <rect x="235" y="1073" width="160" height="72" rx="7"/>
+      <rect x="415" y="1073" width="160" height="72" rx="7"/>
+      <rect x="595" y="1073" width="160" height="72" rx="7"/>
+    </g>
+    <g fill="#fef3c7" font-size="11.5" text-anchor="middle">
+      <text x="135" y="1098"><tspan x="135" font-weight="bold">Load and validate</tspan><tspan x="135" dy="18">both JSON files</tspan><tspan x="135" dy="16" fill="#d4b978">schema and OS</tspan></text>
+      <text x="315" y="1098"><tspan x="315" font-weight="bold">Check hostnames</tspan><tspan x="315" dy="18">reject duplicates</tspan><tspan x="315" dy="16" fill="#d4b978">case-insensitive</tspan></text>
+      <text x="495" y="1098"><tspan x="495" font-weight="bold">Analyze security rules</tspan><tspan x="495" dy="18">R1 firewall status</tspan><tspan x="495" dy="16" fill="#d4b978">R2 disk availability</tspan></text>
+      <text x="675" y="1098"><tspan x="675" font-weight="bold">Classify findings</tspan><tspan x="675" dy="18" fill="#ff7b72">HIGH</tspan><tspan x="675" dy="16" fill="#e3b341">WARNING | dynamic</tspan></text>
+    </g>
+
+    <path d="M400 1173 V1200" stroke="#8b949e" stroke-width="1.8" fill="none" marker-end="url(#arrow)"/>
+
+    <!-- Final report and dynamic findings -->
+    <rect x="75" y="1205" width="650" height="110" rx="12" fill="#161b22" stroke="#484f58"/>
+    <g fill="none" stroke="#c9d1d9" stroke-width="1.8" stroke-linejoin="round">
+      <path d="M99 1220 H118 L130 1232 V1298 H99 Z M118 1220 V1232 H130"/>
+      <path d="M105 1242 H124 M105 1250 H124 M105 1258 H120"/>
+    </g>
+    <text x="151" y="1235" fill="#e6edf3" font-size="16" font-weight="bold">Live Security Report</text>
+    <text x="151" y="1257" fill="#c9d1d9" font-size="12">output/live/security_report.txt</text>
+    <text x="151" y="1281" fill="#8b949e" font-size="11">Two systems analyzed | Finding totals depend on collected data</text>
+    <rect x="566" y="1220" width="133" height="31" rx="6" fill="#f85149" fill-opacity="0.12" stroke="#f85149"/>
+    <text x="632.5" y="1241" fill="#ff7b72" font-size="12" font-weight="bold" text-anchor="middle">HIGH findings</text>
+    <rect x="566" y="1262" width="133" height="31" rx="6" fill="#d29922" fill-opacity="0.12" stroke="#d29922"/>
+    <text x="632.5" y="1283" fill="#e3b341" font-size="12" font-weight="bold" text-anchor="middle">WARNING findings</text>
+
+    <!-- Flow legend -->
+    <g font-size="10.5" fill="#c9d1d9">
+      <path d="M38 1342 H78" stroke="#a8863b" stroke-width="1.7" marker-end="url(#arrow-gold)"/>
+      <text x="86" y="1346">Process execution</text>
+      <path d="M222 1342 H262" stroke="#3b9567" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#arrow-green)"/>
+      <text x="270" y="1346">Remote communication</text>
+      <path d="M444 1342 H484" stroke="#8b949e" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+      <text x="492" y="1346">Configuration input</text>
+      <path d="M621 1342 H661" stroke="#8b949e" stroke-width="1.7" marker-end="url(#arrow)"/>
+      <text x="669" y="1346">Collected data</text>
+    </g>
+
+    <rect x="28" y="1364" width="744" height="39" rx="8" fill="#161b22" stroke="#30363d"/>
+    <text x="400" y="1381" fill="#c9d1d9" font-size="11.5" text-anchor="middle">Git-ignored: private local configuration, collected JSON data, and generated reports</text>
+    <text x="400" y="1396" fill="#8b949e" font-size="10.5" text-anchor="middle">On-demand collection and analysis | No continuous monitoring or automatic remediation</text>
+  </g>
+</svg>

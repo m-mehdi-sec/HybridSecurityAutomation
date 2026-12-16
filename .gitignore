@@ -28,3 +28,6 @@ output/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Local live collection configuration and data
+/local/
