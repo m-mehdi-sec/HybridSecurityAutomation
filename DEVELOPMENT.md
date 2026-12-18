@@ -797,3 +797,661 @@ The next planned development stage will focus on:
 
 Historical snapshots and drift detection are not
 implemented in version 1.1.0.
+
+---
+
+## Version 1.2.0 - Security Snapshots & Drift Detection
+
+### Development Objective
+
+Version 1.2.0 extends HybridSecurityAutomation with historical
+security state storage and comparison.
+
+The objective is to identify changes between successful live
+collection runs without requiring new remote connections
+during historical analysis.
+
+The existing simulated and live collection workflows,
+authentication requirements, JSON data contract, and
+security rules were preserved.
+
+The main objectives were:
+
+- Store validated live security states as local JSON snapshots.
+- Introduce versioned snapshot metadata and UTC timestamps.
+- Prevent accidental overwriting of historical snapshots.
+- Support automatic and manual historical comparison.
+- Identify system changes and security finding transitions.
+- Generate a separate security drift report.
+- Preserve backward compatibility.
+- Verify functionality through automated and live testing.
+
+### Implementation Phases
+
+| Phase | Scope | Status |
+|---|---|---|
+| 1 | Preparation and baseline verification | Completed |
+| 2 | Snapshot architecture and design | Completed |
+| 3 | Snapshot collection and storage | Completed |
+| 4 | Drift detection and reporting | Completed |
+| 5 | Testing and security review | Completed |
+| 6 | Documentation and release preparation | Completed |
+
+### Architecture Decisions
+
+#### Separation of Python Responsibilities
+
+The existing Python analysis engine remains responsible
+for orchestration, collection, validation, security rule
+evaluation, and command-line argument handling.
+
+Two additional Python modules were introduced:
+
+| Module | Responsibility |
+|---|---|
+| [main.py](scripts/main.py) | Orchestration, historical loading, validation, and report publication |
+| [snapshots.py](scripts/snapshots.py) | Snapshot creation, metadata validation, and persistence |
+| [drift.py](scripts/drift.py) | System comparison, finding classification, and drift report formatting |
+
+The existing Bash and PowerShell collectors were preserved.
+
+No additional Python dependencies were introduced.
+
+See [Drift Detection Architecture](assets/drift-detection-architecture.svg).
+
+#### Snapshot Data Contract
+
+Snapshots store validated raw system data rather than
+previously calculated security findings.
+
+Each snapshot contains:
+
+| Field | Purpose |
+|---|---|
+| schema_version | Snapshot format version |
+| snapshot_id | UTC-based historical identifier |
+| captured_at | UTC capture completion timestamp |
+| source | Collection source |
+| systems | Validated Linux and Windows system data |
+
+The initial snapshot schema version is integer 1.
+
+Snapshot identifiers and timestamps are generated from
+the same UTC datetime with microsecond precision.
+
+Historical findings are recalculated using the existing
+security rules during comparison.
+
+This avoids maintaining a separate implementation of
+the security analysis rules.
+
+#### Snapshot Creation and Storage
+
+Snapshot creation is enabled through:
+
+```powershell
+python scripts/main.py --live --snapshot
+```
+
+The live collection workflow completes collection,
+validation, analysis, and standard security report writing
+before creating a snapshot.
+
+Snapshots are created directly from validated system data,
+not from the generated security report.
+
+The storage destination is:
+
+```text
+local/snapshots/<snapshot_id>.json
+```
+
+Snapshot identifiers are validated before constructing
+filesystem paths.
+
+Snapshot publication uses a temporary file followed by
+an atomic no-overwrite operation using os.link().
+
+An existing snapshot is not replaced if an identifier
+collision occurs.
+
+This approach requires filesystem support for hard links.
+
+#### Historical Snapshot Loading
+
+Historical snapshot loading verifies:
+
+- Snapshot identifier format.
+- Expected filename and storage location.
+- Snapshot schema version.
+- UTC timestamp format and identifier consistency.
+- Live collection source.
+- Expected system count and operating systems.
+- Required system fields and valid data types.
+- Case-insensitive hostname uniqueness.
+- Detected redirected paths and non-regular files.
+
+Snapshot discovery lists candidate identifiers and
+timestamps without fully validating their contents.
+
+Full validation is performed when snapshots are loaded
+for comparison.
+
+#### Automatic and Manual Comparison
+
+Automatic comparison selects the two latest available
+snapshot identifiers.
+
+Manual comparison requires both a baseline identifier
+and a current identifier.
+
+The baseline must be chronologically older than the
+current snapshot.
+
+Invalid selected snapshots cause the operation to fail
+rather than silently falling back to older snapshots.
+
+Historical comparison operates locally and does not
+invoke the live collectors.
+
+#### System Identity and Finding Classification
+
+Systems are identified using their case-insensitive
+hostname and operating system.
+
+System classifications:
+
+| Classification | Meaning |
+|---|---|
+| MATCHED | System exists in both snapshots |
+| NEW | System exists only in the current snapshot |
+| MISSING | System exists only in the baseline snapshot |
+
+Security finding classifications:
+
+| Classification | Meaning |
+|---|---|
+| NEW | Finding appears in the current snapshot |
+| RESOLVED | Finding no longer exists on a matched system |
+| PERSISTENT | Finding exists in both snapshots |
+| UNVERIFIED | Previous finding belongs to a missing system |
+
+Findings are matched using system identity and rule ID.
+
+Missing systems are not interpreted as resolved
+security findings.
+
+Raw changes to firewall status and free disk space
+are also reported for matched systems.
+
+#### Drift Report Publication
+
+The historical comparison report is stored at:
+
+```text
+output/live/drift_report.txt
+```
+
+The report contains:
+
+1. Snapshot Information
+2. Executive Summary
+3. System Status
+4. Security Findings
+5. Raw Security Changes
+6. Analysis Limitations
+
+Report publication uses a temporary file followed by
+atomic replacement through os.replace().
+
+Unlike historical snapshots, the drift report represents
+the latest successfully published comparison and may
+replace an existing drift report.
+
+A comparison failure before publication does not replace
+the previous report.
+
+The standard security report retains its existing
+non-atomic writing behavior.
+
+### Development Issues and Resolutions
+
+#### Issue 1 - Historical Snapshot Overwrite Protection
+
+**Problem**
+
+Historical snapshot files must not be overwritten when
+an identifier collision occurs.
+
+A separate existence check followed by ordinary file
+writing would not provide atomic no-overwrite behavior.
+
+**Resolution**
+
+Snapshot persistence uses a temporary file and os.link()
+to publish the completed JSON document without replacing
+an existing destination.
+
+**Verification**
+
+A controlled identifier collision was tested.
+
+The original snapshot remained byte-for-byte unchanged,
+and no additional valid snapshot was published.
+
+**Status:** Resolved within the documented filesystem scope.
+
+#### Issue 2 - Historical Data Validation
+
+**Problem**
+
+Historical JSON files cannot be assumed to remain valid
+after their initial creation.
+
+Malformed or inconsistent historical data could produce
+misleading comparison results.
+
+**Resolution**
+
+Snapshot loading validates metadata, filename consistency,
+system counts, operating systems, required fields,
+data types, and duplicate hostnames before comparison.
+
+**Verification**
+
+Automated and functional tests verified rejection of
+invalid identifiers, malformed JSON, incompatible metadata,
+missing files, and invalid system data.
+
+**Status:** Resolved.
+
+#### Issue 3 - Missing Systems and Finding Interpretation
+
+**Problem**
+
+A finding that disappears because its associated system
+is missing must not be interpreted as a resolved issue.
+
+**Resolution**
+
+The comparison engine distinguishes missing systems
+from matched systems and classifies previous findings
+on missing systems as UNVERIFIED.
+
+**Verification**
+
+Synthetic comparison tests verified all system and
+finding classifications.
+
+**Status:** Resolved.
+
+#### Issue 4 - Automated Test Assertion Errors
+
+**Problem**
+
+During comparison test development, some assertions
+incorrectly expected None instead of Boolean False
+when checking whether finding details were present.
+
+Additional test assertions required correction to match
+the actual drift report destination.
+
+**Resolution**
+
+The affected assertions were corrected to match the
+implemented comparison contract and report location.
+
+**Verification**
+
+The corrected tests passed without requiring changes
+to the intended production behavior.
+
+**Status:** Resolved.
+
+#### Issue 5 - Drift Report Replacement Safety
+
+**Problem**
+
+A failed report-writing operation must not unnecessarily
+destroy the previous successfully published drift report.
+
+**Resolution**
+
+The drift report is written to a temporary file in the
+destination directory and published using atomic replacement.
+
+Existing output path validation was reused.
+
+**Verification**
+
+Controlled publication failures confirmed that the
+previous report remained unchanged.
+
+Tests also verified destination restrictions, temporary
+file cleanup, and preservation of unrelated reports.
+
+**Status:** Resolved within the documented filesystem scope.
+
+#### Issue 6 - Windows Symbolic Link Test Representation
+
+**Problem**
+
+A symbolic link test failed because Windows returned
+an extended filesystem path representation when
+reading the link target.
+
+The failure occurred in the test assertion rather than
+the production path validation.
+
+**Resolution**
+
+The test was updated to compare the original link
+representation and verify the actual target identity.
+
+**Verification**
+
+The symbolic link remained unchanged, its external
+target was not modified, and the unsafe report
+destination was rejected.
+
+**Status:** Resolved.
+
+#### Issue 7 - Snapshot Temporary File Cleanup Reporting
+
+**Problem**
+
+A final source code review identified that temporary
+snapshot-file cleanup failures could be silently
+suppressed after an original publication failure.
+
+**Resolution**
+
+Cleanup failures now attempt to produce a warning
+or attach an exception note while preserving the
+original operation failure.
+
+A cleanup failure after successful snapshot publication
+is reported separately.
+
+**Verification**
+
+Focused automated tests verified original exception
+preservation, cleanup warning behavior, and failures
+during warning reporting.
+
+**Status:** Resolved.
+
+#### Issue 8 - Partial Live Workflow Success Reporting
+
+**Problem**
+
+The standard live security report is written before
+snapshot creation.
+
+A subsequent snapshot failure could therefore return
+a non-zero exit code even though the security report
+had already been updated.
+
+**Resolution**
+
+The application explicitly reports when the live
+security report was updated before a subsequent error.
+
+The non-zero exit code is preserved.
+
+**Verification**
+
+Automated tests verified the message for snapshot
+publication and post-publication cleanup failures.
+
+The message is not produced when standard report
+writing itself fails.
+
+**Status:** Resolved.
+
+#### Issue 9 - Drift Architecture Diagram Readability
+
+**Problem**
+
+The initial architecture diagram used a connector
+between the standard security report and snapshot
+creation that could imply an incorrect data dependency.
+
+Several storage and comparison connectors also
+required visual refinement.
+
+During correction, a PowerShell variable previously
+declared as an XML document was incorrectly reused
+for string replacement.
+
+This temporarily produced an invalid SVG file.
+
+**Resolution**
+
+The original SVG was recovered from the XML document
+retained in the PowerShell session.
+
+Separate string and XML variables were used for
+subsequent corrections.
+
+The diagram was updated to show independent data
+flow from the Python engine to report writing and
+snapshot creation, with numbered execution order.
+
+The storage and historical comparison connectors
+were changed to straight vertical arrows.
+
+**Verification**
+
+XML validation and browser-based visual verification
+were completed successfully.
+
+**Status:** Resolved.
+
+### Automated Testing
+
+The existing automated test suite was extended using
+Python's standard unittest and unittest.mock libraries.
+
+| Test File | Scope |
+|---|---|
+| [test_main.py](tests/test_main.py) | Orchestration, validation, CLI, historical loading, and report publication |
+| [test_snapshots.py](tests/test_snapshots.py) | Snapshot creation, metadata validation, persistence, and cleanup |
+| [test_drift.py](tests/test_drift.py) | System comparison, finding transitions, raw changes, and report formatting |
+
+#### Test Development Milestones
+
+| Development Milestone | Passing Tests |
+|---|---:|
+| Version 1.1.0 baseline | 37 |
+| Snapshot generation integration | 48 |
+| Snapshot storage and validation | 79 |
+| Drift comparison engine | 94 |
+| Historical snapshot loading | 108 |
+| Snapshot discovery and CLI workflows | 136 |
+| Drift report formatting | 143 |
+| Drift report publication | 156 |
+| Additional filesystem verification | 157 |
+| Final corrective changes | 159 |
+
+Run the complete test suite:
+
+```powershell
+python -B -m unittest discover -s tests -v
+```
+
+Final independently executed test result:
+
+```text
+Ran 159 tests
+
+OK
+Exit code: 0
+```
+
+| Metric | Result |
+|---|---:|
+| Total tests | 159 |
+| Passed | 159 |
+| Failures | 0 |
+| Errors | 0 |
+| Skipped | 0 |
+| Additional tests since v1.1.0 | 122 |
+| Pass rate | 100% |
+
+The automated tests use synthetic data, temporary
+directories, and mocked remote collector execution.
+
+Actual remote connectivity was verified separately.
+
+Source code coverage was not measured.
+
+### Final Functional Verification
+
+| Verification | Result |
+|---|---|
+| Automated test suite | 159/159 PASS |
+| File-based integration regression | PASS |
+| Direct integration regression | PASS |
+| Live snapshot collection | PASS |
+| Snapshot metadata and system validation | PASS |
+| Snapshot overwrite protection | PASS |
+| Snapshot discovery | PASS |
+| Automatic historical comparison | PASS |
+| Manual historical comparison | PASS |
+| Offline comparison without collector execution | PASS |
+| Synthetic system and finding transitions | PASS |
+| Drift report publication | PASS |
+| Automatic and manual report consistency | PASS |
+| Required source code corrections | PASS |
+| Architecture diagram verification | PASS |
+
+Both simulated collection modes retained their
+original results of four analyzed systems and
+four security findings.
+
+#### Live Snapshot Verification
+
+Two live snapshots were successfully collected from
+Ubuntu Server and Windows 11.
+
+Both collection runs completed with exit code 0.
+
+Each snapshot contained two validated system objects.
+
+The actual historical comparison produced:
+
+| Classification | Count |
+|---|---:|
+| MATCHED systems | 2 |
+| NEW systems | 0 |
+| MISSING systems | 0 |
+| NEW findings | 0 |
+| RESOLVED findings | 0 |
+| PERSISTENT findings | 1 |
+| UNVERIFIED findings | 0 |
+| Raw field changes | 0 |
+
+Automatic and manual comparison generated identical
+report content, verified through matching SHA-256 hashes.
+
+No target security settings were intentionally weakened
+to produce additional live finding transitions.
+
+Other comparison scenarios were verified using
+synthetic test data.
+
+Actual hostnames, network addresses, snapshot identifiers,
+collected measurements, credentials, and live report
+contents are intentionally excluded from this documentation.
+
+### Security Review
+
+The final implementation was reviewed for:
+
+- Historical data validation.
+- Snapshot identifier and path validation.
+- Snapshot overwrite protection.
+- Detected symbolic links, junctions, and reparse points.
+- Temporary file handling.
+- Preservation of previous drift reports.
+- Accurate classification of missing systems.
+- Preservation of original execution errors.
+- Partial workflow success reporting.
+- Unintended remote collector execution.
+- Private runtime data handling.
+
+The review resulted in targeted corrections rather
+than additional functionality.
+
+Snapshot storage and generated reports remain under
+the Git-ignored local and output directories.
+
+A separate pre-publication review is required to verify
+repository contents, Git tracking, relevant history,
+and staged changes before publication.
+
+### Known Limitations
+
+- Collection is on-demand rather than continuous.
+- Live collection supports one Linux and one Windows system.
+- Linux firewall evaluation reflects UFW status.
+- Windows collection depends on PowerShell Direct.
+- Live authentication remains interactive.
+- Snapshots represent individual collection runs rather
+  than simultaneous atomic captures of both systems.
+- Security changes between collection runs may be missed.
+- Historical findings are recalculated using current rules.
+- Hostname and operating system identity cannot reliably
+  distinguish system renaming from system replacement.
+- Snapshot storage does not provide encryption or
+  cryptographic authenticity verification.
+- Automatic snapshot retention management is not implemented.
+- Snapshot publication requires filesystem hard-link support.
+- Atomic publication does not guarantee crash durability.
+- Filesystem safeguards do not eliminate race conditions
+  or malicious hard-link manipulation.
+- Standard security report writing remains non-atomic.
+- Concurrent live execution is not supported.
+- Failed operations may leave temporary or partial runtime files.
+- Git exclusion does not provide filesystem access control.
+- Automated test results do not represent measured
+  source code coverage.
+
+A successful process exit code must be verified before
+treating a generated report as a current assessment.
+
+### Development Assistance and Manual Verification
+
+GitHub Copilot assisted with script implementation
+and automated test development.
+
+Generated implementations were reviewed and tested
+through the local development environment.
+
+Identified issues were corrected before final
+functional verification.
+
+Automated test execution, actual live collection,
+historical comparison, and architecture verification
+were performed separately.
+
+### Version 1.2.0 Summary
+
+Version 1.2.0 completes the planned functional scope
+of HybridSecurityAutomation.
+
+The implementation combines Bash and PowerShell
+security data collection with Python orchestration,
+rule-based analysis, local security snapshots, and
+historical drift detection.
+
+The original collection workflows remain functional.
+
+The project demonstrates practical hybrid security
+automation, structured validation, historical security
+analysis, automated testing, and documented security
+limitations.
+
+All planned functional development and technical
+verification have been completed.

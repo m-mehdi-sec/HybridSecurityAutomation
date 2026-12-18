@@ -1,5 +1,6 @@
 import contextlib
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
+import errno
 import io
 import json
 import stat
@@ -7,7 +8,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 
@@ -16,6 +19,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from scripts import main as app
+from scripts import snapshots as snapshot_module
 
 
 def _deny_unexpected_subprocess(*args, **kwargs):
@@ -62,6 +66,7 @@ def patched_project_paths(root):
         "linux_live": root / "local" / "linux_live.json",
         "windows_live": root / "local" / "windows_live.json",
         "live_report": root / "output" / "live" / "security_report.txt",
+        "live_drift_report": root / "output" / "live" / "drift_report.txt",
     }
     constants = {
         "BASE_DIR": "base",
@@ -71,12 +76,119 @@ def patched_project_paths(root):
         "LINUX_LIVE_FILE": "linux_live",
         "WINDOWS_LIVE_FILE": "windows_live",
         "LIVE_REPORT_FILE": "live_report",
+        "LIVE_DRIFT_REPORT_FILE": "live_drift_report",
     }
 
     with ExitStack() as stack:
         for constant, key in constants.items():
             stack.enter_context(patch.object(app, constant, paths[key]))
         yield paths
+
+
+SNAPSHOT_ID_OLDER = "20250101T000000000001Z"
+SNAPSHOT_ID_BASELINE = "20250101T000000000002Z"
+SNAPSHOT_ID_CURRENT = "20250101T000000000003Z"
+
+
+def make_snapshot_fixture(snapshot_id, systems=None):
+    captured_at = datetime.strptime(
+        snapshot_id,
+        "%Y%m%dT%H%M%S%fZ",
+    ).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    if systems is None:
+        systems = [
+            make_system("synthetic-linux", "Linux"),
+            make_system("synthetic-windows", "Windows"),
+        ]
+    return {
+        "schema_version": snapshot_module.SNAPSHOT_SCHEMA_VERSION,
+        "snapshot_id": snapshot_id,
+        "captured_at": captured_at,
+        "source": "live",
+        "systems": [dict(system) for system in systems],
+    }
+
+
+def snapshot_directory(paths):
+    return paths["base"] / "local" / "snapshots"
+
+
+def write_snapshot_fixture(paths, snapshot_id, snapshot=None, content=None):
+    path = snapshot_directory(paths) / f"{snapshot_id}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if content is not None:
+        path.write_bytes(content)
+    else:
+        write_json(
+            path,
+            make_snapshot_fixture(snapshot_id) if snapshot is None else snapshot,
+        )
+    return path
+
+
+def snapshot_directory_state(directory):
+    directory = Path(directory)
+    if not directory.exists():
+        return None
+    return tuple(
+        (
+            entry.name,
+            entry.read_bytes() if entry.is_file() else "directory",
+        )
+        for entry in sorted(directory.iterdir())
+    )
+
+
+@contextlib.contextmanager
+def block_cli_workflows():
+    names = (
+        "discover_snapshot_ids",
+        "select_snapshots",
+        "compare_systems",
+        "load_json_file",
+        "collect_linux_data",
+        "collect_windows_data",
+        "collect_linux_live_data",
+        "collect_windows_live_data",
+    )
+    with ExitStack() as stack:
+        mocks = {
+            name: stack.enter_context(
+                patch.object(
+                    app,
+                    name,
+                    side_effect=AssertionError(
+                        f"CLI validation unexpectedly called {name}"
+                    ),
+                )
+            )
+            for name in names
+        }
+        yield mocks
+
+
+@contextlib.contextmanager
+def block_collectors():
+    names = (
+        "collect_linux_data",
+        "collect_windows_data",
+        "collect_linux_live_data",
+        "collect_windows_live_data",
+    )
+    with ExitStack() as stack:
+        mocks = {
+            name: stack.enter_context(
+                patch.object(
+                    app,
+                    name,
+                    side_effect=AssertionError(
+                        f"Snapshot workflow unexpectedly called {name}"
+                    ),
+                )
+            )
+            for name in names
+        }
+        yield mocks
 
 
 LIVE_COLLECTORS = (
@@ -755,6 +867,2317 @@ class LiveWorkflowTests(unittest.TestCase):
                         self.assertEqual(result, 1)
                         self.assertFalse(paths["live_report"].exists())
                         self.assertIn("cancelled by user", stderr.getvalue())
+
+
+class SnapshotGenerationTests(unittest.TestCase):
+    def _run_live_workflow(
+        self,
+        linux_result,
+        windows_result,
+        snapshot=True,
+        report_failure=None,
+        fail_temporary_cleanup=False,
+    ):
+        def collector_action(result):
+            def collect():
+                if isinstance(result, BaseException):
+                    raise result
+                return result
+
+            return collect
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                paths["linux_live"].parent.mkdir(parents=True)
+                stdout = io.StringIO()
+                stderr = io.StringIO()
+                real_create_snapshot = app.create_snapshot
+                real_validate_snapshot = app.validate_snapshot
+                real_save_snapshot = app.save_snapshot
+                real_write_text = Path.write_text
+                real_unlink = Path.unlink
+
+                def save_after_report(snapshot_data, destination):
+                    self.assertTrue(paths["live_report"].is_file())
+                    return real_save_snapshot(snapshot_data, destination)
+
+                def write_report(path, data, *args, **kwargs):
+                    if path == paths["live_report"] and report_failure is not None:
+                        raise report_failure
+                    return real_write_text(path, data, *args, **kwargs)
+
+                def unlink_temporary_file(path, *args, **kwargs):
+                    if (
+                        fail_temporary_cleanup
+                        and path.parent == paths["base"] / "local" / "snapshots"
+                        and path.suffix == ".tmp"
+                    ):
+                        raise PermissionError("synthetic temporary cleanup failure")
+                    return real_unlink(path, *args, **kwargs)
+
+                with (
+                    patch.object(Path, "write_text", new=write_report),
+                    patch.object(Path, "unlink", new=unlink_temporary_file),
+                    patch.object(
+                        app,
+                        "collect_linux_live_data",
+                        side_effect=collector_action(linux_result),
+                    ),
+                    patch.object(
+                        app,
+                        "collect_windows_live_data",
+                        side_effect=collector_action(windows_result),
+                    ),
+                    patch.object(
+                        app,
+                        "create_snapshot",
+                        wraps=real_create_snapshot,
+                    ) as create_snapshot,
+                    patch.object(
+                        app,
+                        "validate_snapshot",
+                        wraps=real_validate_snapshot,
+                    ) as validate_snapshot,
+                    patch.object(
+                        app,
+                        "save_snapshot",
+                        side_effect=save_after_report,
+                    ) as save_snapshot,
+                    redirect_stdout(stdout),
+                    redirect_stderr(stderr),
+                ):
+                    arguments = ["--live", "--snapshot"] if snapshot else ["--live"]
+                    result = app.main(arguments)
+
+                snapshot_directory = paths["base"] / "local" / "snapshots"
+                snapshot_files = (
+                    sorted(snapshot_directory.glob("*.json"))
+                    if snapshot_directory.is_dir()
+                    else []
+                )
+                temporary_files = (
+                    sorted(snapshot_directory.glob("*.tmp"))
+                    if snapshot_directory.is_dir()
+                    else []
+                )
+                snapshot_state = {
+                    "directory_created": snapshot_directory.is_dir(),
+                    "expected_directory": str(snapshot_directory.resolve()),
+                    "file_names": tuple(path.name for path in snapshot_files),
+                    "contents": tuple(
+                        json.loads(path.read_text(encoding="utf-8"))
+                        for path in snapshot_files
+                    ),
+                    "temporary_file_names": tuple(
+                        path.name for path in temporary_files
+                    ),
+                    "save_snapshot": save_snapshot,
+                }
+                return (
+                    result,
+                    create_snapshot,
+                    validate_snapshot,
+                    stdout.getvalue(),
+                    stderr.getvalue(),
+                    snapshot_state,
+                )
+
+    def test_valid_live_collection_persists_snapshot_once(self):
+        linux = [make_system("synthetic-linux", "Linux")]
+        windows = [make_system("synthetic-windows", "Windows")]
+
+        (
+            result,
+            create_snapshot,
+            validate_snapshot,
+            stdout,
+            stderr,
+            snapshot_state,
+        ) = self._run_live_workflow(linux, windows)
+
+        self.assertEqual(result, 0)
+        create_snapshot.assert_called_once_with(linux + windows)
+        validate_snapshot.assert_called_once()
+        generated_snapshot = validate_snapshot.call_args.args[0]
+        self.assertIsInstance(generated_snapshot, dict)
+        self.assertEqual(generated_snapshot["systems"], linux + windows)
+        save_snapshot = snapshot_state["save_snapshot"]
+        save_snapshot.assert_called_once()
+        self.assertIs(save_snapshot.call_args.args[0], generated_snapshot)
+        self.assertEqual(
+            save_snapshot.call_args.args[1].parent,
+            Path(snapshot_state["expected_directory"]),
+        )
+        self.assertEqual(
+            snapshot_state["file_names"],
+            (f"{generated_snapshot['snapshot_id']}.json",),
+        )
+        self.assertEqual(snapshot_state["contents"], (generated_snapshot,))
+        self.assertEqual(snapshot_state["temporary_file_names"], ())
+        self.assertIn(
+            f"Snapshot {generated_snapshot['snapshot_id']} saved successfully.",
+            stdout,
+        )
+        self.assertNotIn("persistence is not yet enabled", stdout)
+        self.assertEqual(stderr, "")
+        self.assertTrue(snapshot_state["directory_created"])
+
+    def test_live_collection_without_snapshot_flag_skips_snapshot_generation(self):
+        (
+            result,
+            create_snapshot,
+            validate_snapshot,
+            stdout,
+            stderr,
+            snapshot_state,
+        ) = self._run_live_workflow(
+            [make_system("synthetic-linux", "Linux")],
+            [make_system("synthetic-windows", "Windows")],
+            snapshot=False,
+        )
+
+        self.assertEqual(result, 0)
+        create_snapshot.assert_not_called()
+        validate_snapshot.assert_not_called()
+        snapshot_state["save_snapshot"].assert_not_called()
+        self.assertFalse(snapshot_state["directory_created"])
+        self.assertEqual(snapshot_state["file_names"], ())
+        self.assertNotIn("Snapshot generated", stdout)
+        self.assertEqual(stderr, "")
+
+    def test_linux_collector_failure_prevents_snapshot_generation(self):
+        result, create_snapshot, _, _, stderr, snapshot_state = self._run_live_workflow(
+            subprocess.CalledProcessError(1, ["synthetic-linux-collector"]),
+            [make_system("synthetic-windows", "Windows")],
+        )
+
+        self.assertEqual(result, 1)
+        create_snapshot.assert_not_called()
+        snapshot_state["save_snapshot"].assert_not_called()
+        self.assertEqual(snapshot_state["file_names"], ())
+        self.assertIn("Error:", stderr)
+
+    def test_windows_collector_failure_prevents_snapshot_generation(self):
+        result, create_snapshot, _, _, stderr, snapshot_state = self._run_live_workflow(
+            [make_system("synthetic-linux", "Linux")],
+            subprocess.CalledProcessError(1, ["synthetic-windows-collector"]),
+        )
+
+        self.assertEqual(result, 1)
+        create_snapshot.assert_not_called()
+        snapshot_state["save_snapshot"].assert_not_called()
+        self.assertEqual(snapshot_state["file_names"], ())
+        self.assertIn("Error:", stderr)
+
+    def test_missing_collector_output_prevents_snapshot_generation(self):
+        result, create_snapshot, _, _, stderr, snapshot_state = self._run_live_workflow(
+            FileNotFoundError("synthetic collector output missing"),
+            [make_system("synthetic-windows", "Windows")],
+        )
+
+        self.assertEqual(result, 1)
+        create_snapshot.assert_not_called()
+        snapshot_state["save_snapshot"].assert_not_called()
+        self.assertEqual(snapshot_state["file_names"], ())
+        self.assertIn("Error:", stderr)
+
+    def test_malformed_collector_json_prevents_snapshot_generation(self):
+        result, create_snapshot, _, _, stderr, snapshot_state = self._run_live_workflow(
+            json.JSONDecodeError("invalid synthetic JSON", "{", 0),
+            [make_system("synthetic-windows", "Windows")],
+        )
+
+        self.assertEqual(result, 1)
+        create_snapshot.assert_not_called()
+        snapshot_state["save_snapshot"].assert_not_called()
+        self.assertEqual(snapshot_state["file_names"], ())
+        self.assertIn("Error:", stderr)
+
+    def test_incorrect_live_system_count_prevents_snapshot_generation(self):
+        result, create_snapshot, _, _, stderr, snapshot_state = self._run_live_workflow(
+            [
+                make_system("synthetic-linux-1", "Linux"),
+                make_system("synthetic-linux-2", "Linux"),
+            ],
+            [make_system("synthetic-windows", "Windows")],
+        )
+
+        self.assertEqual(result, 1)
+        create_snapshot.assert_not_called()
+        snapshot_state["save_snapshot"].assert_not_called()
+        self.assertEqual(snapshot_state["file_names"], ())
+        self.assertIn("Error:", stderr)
+
+    def test_invalid_firewall_field_prevents_snapshot_generation(self):
+        result, create_snapshot, _, _, stderr, snapshot_state = self._run_live_workflow(
+            [make_system("synthetic-linux", "Linux", firewall_enabled="true")],
+            [make_system("synthetic-windows", "Windows")],
+        )
+
+        self.assertEqual(result, 1)
+        create_snapshot.assert_not_called()
+        snapshot_state["save_snapshot"].assert_not_called()
+        self.assertEqual(snapshot_state["file_names"], ())
+        self.assertIn("Error:", stderr)
+
+    def test_invalid_disk_percentage_prevents_snapshot_generation(self):
+        result, create_snapshot, _, _, stderr, snapshot_state = self._run_live_workflow(
+            [make_system("synthetic-linux", "Linux", disk_free_percent=101)],
+            [make_system("synthetic-windows", "Windows")],
+        )
+
+        self.assertEqual(result, 1)
+        create_snapshot.assert_not_called()
+        snapshot_state["save_snapshot"].assert_not_called()
+        self.assertEqual(snapshot_state["file_names"], ())
+        self.assertIn("Error:", stderr)
+
+    def test_incorrect_source_os_prevents_snapshot_generation(self):
+        result, create_snapshot, _, _, stderr, snapshot_state = self._run_live_workflow(
+            [make_system("synthetic-linux", "Windows")],
+            [make_system("synthetic-windows", "Windows")],
+        )
+
+        self.assertEqual(result, 1)
+        create_snapshot.assert_not_called()
+        snapshot_state["save_snapshot"].assert_not_called()
+        self.assertEqual(snapshot_state["file_names"], ())
+        self.assertIn("Error:", stderr)
+
+    def test_case_insensitive_duplicate_hostnames_prevent_snapshot_generation(self):
+        result, create_snapshot, _, _, stderr, snapshot_state = self._run_live_workflow(
+            [make_system("Synthetic-Node", "Linux")],
+            [make_system("synthetic-node", "Windows")],
+        )
+
+        self.assertEqual(result, 1)
+        create_snapshot.assert_not_called()
+        snapshot_state["save_snapshot"].assert_not_called()
+        self.assertEqual(snapshot_state["file_names"], ())
+        self.assertIn("Error:", stderr)
+
+    def test_report_writing_failure_prevents_snapshot_generation_and_publication(self):
+        result, create_snapshot, _, stdout, stderr, snapshot_state = (
+            self._run_live_workflow(
+                [make_system("synthetic-linux", "Linux")],
+                [make_system("synthetic-windows", "Windows")],
+                report_failure=OSError("synthetic report write failure"),
+            )
+        )
+
+        self.assertEqual(result, 1)
+        create_snapshot.assert_not_called()
+        snapshot_state["save_snapshot"].assert_not_called()
+        self.assertEqual(snapshot_state["file_names"], ())
+        self.assertNotIn("Snapshot ", stdout)
+        self.assertIn("synthetic report write failure", stderr)
+        self.assertNotIn("Security report was updated", stderr)
+
+    def test_publication_failure_has_no_misleading_success_message(self):
+        with patch.object(
+            snapshot_module.os,
+            "link",
+            side_effect=OSError("synthetic publication failure"),
+        ):
+            result, create_snapshot, _, stdout, stderr, snapshot_state = (
+                self._run_live_workflow(
+                    [make_system("synthetic-linux", "Linux")],
+                    [make_system("synthetic-windows", "Windows")],
+                )
+            )
+
+        self.assertEqual(result, 1)
+        create_snapshot.assert_called_once()
+        snapshot_state["save_snapshot"].assert_called_once()
+        self.assertEqual(snapshot_state["file_names"], ())
+        self.assertEqual(snapshot_state["temporary_file_names"], ())
+        self.assertNotIn("saved successfully", stdout)
+        self.assertIn("synthetic publication failure", stderr)
+        self.assertIn("Security report was updated", stderr)
+
+    def test_cleanup_failure_reports_published_snapshot_without_success_message(self):
+        result, create_snapshot, _, stdout, stderr, snapshot_state = (
+            self._run_live_workflow(
+                [make_system("synthetic-linux", "Linux")],
+                [make_system("synthetic-windows", "Windows")],
+                fail_temporary_cleanup=True,
+            )
+        )
+
+        self.assertEqual(result, 1)
+        create_snapshot.assert_called_once()
+        snapshot_state["save_snapshot"].assert_called_once()
+        self.assertEqual(len(snapshot_state["file_names"]), 1)
+        self.assertEqual(len(snapshot_state["contents"]), 1)
+        self.assertEqual(len(snapshot_state["temporary_file_names"]), 1)
+        self.assertIn("published successfully", stderr)
+        self.assertIn("temporary-file cleanup failed", stderr)
+        self.assertNotIn("saved successfully", stdout)
+        self.assertIn("Security report was updated", stderr)
+
+
+class SnapshotDestinationTests(unittest.TestCase):
+    def test_prepare_snapshot_destination_returns_confined_destination(self):
+        snapshot_id = "20251218T120000123456Z"
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                destination = app.prepare_snapshot_destination(snapshot_id)
+
+                expected_directory = paths["base"] / "local" / "snapshots"
+                self.assertEqual(
+                    destination,
+                    expected_directory.resolve() / f"{snapshot_id}.json",
+                )
+                self.assertTrue(expected_directory.is_dir())
+
+    def test_prepare_snapshot_destination_preserves_existing_snapshot(self):
+        snapshot_id = "20251218T120000123456Z"
+        original_content = b"existing snapshot content\n"
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                snapshot_directory = paths["base"] / "local" / "snapshots"
+                snapshot_directory.mkdir(parents=True)
+                existing_snapshot = snapshot_directory / f"{snapshot_id}.json"
+                existing_snapshot.write_bytes(original_content)
+
+                destination = app.prepare_snapshot_destination(snapshot_id)
+
+                self.assertEqual(destination, existing_snapshot.resolve())
+                self.assertEqual(existing_snapshot.read_bytes(), original_content)
+
+    def test_prepare_snapshot_destination_rejects_path_traversal_ids(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory):
+                for snapshot_id in ("../outside", "..\\outside", "20251218/../../x"):
+                    with self.subTest(snapshot_id=snapshot_id):
+                        with self.assertRaises(ValueError):
+                            app.prepare_snapshot_destination(snapshot_id)
+
+    def test_prepare_snapshot_destination_rejects_invalid_snapshot_id(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory):
+                with self.assertRaises(ValueError):
+                    app.prepare_snapshot_destination("not-a-snapshot-id")
+
+    def test_prepare_snapshot_destination_rejects_non_directory_local_path(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                local_path = paths["base"] / "local"
+                local_path.write_text("not a directory", encoding="utf-8")
+
+                with self.assertRaisesRegex(ValueError, "not a directory"):
+                    app.prepare_snapshot_destination("20251218T120000123456Z")
+
+    def test_prepare_snapshot_destination_rejects_non_directory_snapshots_path(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                local_path = paths["base"] / "local"
+                local_path.mkdir()
+                (local_path / "snapshots").write_text(
+                    "not a directory",
+                    encoding="utf-8",
+                )
+
+                with self.assertRaisesRegex(ValueError, "not a directory"):
+                    app.prepare_snapshot_destination("20251218T120000123456Z")
+
+    def test_prepare_snapshot_destination_rejects_redirected_directories(self):
+        snapshot_id = "20251218T120000123456Z"
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                local_path = paths["base"] / "local"
+                local_path.mkdir()
+                snapshots_path = local_path / "snapshots"
+
+                for redirected_path in (local_path, snapshots_path):
+                    with self.subTest(path=redirected_path):
+                        with patch.object(
+                            app,
+                            "_is_redirected_path",
+                            side_effect=lambda path, target=redirected_path: (
+                                Path(path) == target
+                            ),
+                        ):
+                            with self.assertRaisesRegex(ValueError, "redirected"):
+                                app.prepare_snapshot_destination(snapshot_id)
+
+
+class DriftReportPersistenceTests(unittest.TestCase):
+    def test_creates_missing_directories_and_writes_exact_utf8_lf_bytes(self):
+        report_text = "SECURITY DRIFT REPORT\nRésumé — Δ\n"
+        expected_bytes = report_text.encode("utf-8")
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                self.assertFalse((paths["base"] / "output").exists())
+
+                published_path = app.publish_drift_report(report_text)
+
+                self.assertEqual(published_path, paths["live_drift_report"])
+                self.assertEqual(published_path.read_bytes(), expected_bytes)
+                self.assertTrue((paths["base"] / "output").is_dir())
+                self.assertTrue(published_path.parent.is_dir())
+
+    def test_replaces_existing_report_and_preserves_other_reports_and_temp_files(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                report_path = paths["live_drift_report"]
+                report_path.parent.mkdir(parents=True)
+                report_path.write_bytes(b"previous drift report")
+
+                security_report = paths["live_report"]
+                security_report.write_bytes(b"existing live security report")
+                simulated_report = paths["report"]
+                simulated_report.parent.mkdir(parents=True, exist_ok=True)
+                simulated_report.write_bytes(b"existing simulated report")
+                unrelated_temporary = report_path.parent / "unrelated.tmp"
+                unrelated_temporary.write_bytes(b"keep this file")
+                security_contents = security_report.read_bytes()
+                simulated_contents = simulated_report.read_bytes()
+                new_report = "replacement report\n"
+
+                result = app.publish_drift_report(new_report)
+
+                self.assertEqual(result, report_path)
+                self.assertEqual(report_path.read_bytes(), new_report.encode("utf-8"))
+                self.assertEqual(security_report.read_bytes(), security_contents)
+                self.assertEqual(simulated_report.read_bytes(), simulated_contents)
+                self.assertEqual(
+                    unrelated_temporary.read_bytes(),
+                    b"keep this file",
+                )
+                self.assertEqual(
+                    [
+                        path.name
+                        for path in report_path.parent.glob(".drift_report.*.tmp")
+                    ],
+                    [],
+                )
+
+    def test_rejects_destination_outside_output_live(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                outside_path = paths["base"] / "reports" / "drift_report.txt"
+                with patch.object(app, "LIVE_DRIFT_REPORT_FILE", outside_path):
+                    with self.assertRaises(ValueError):
+                        app.publish_drift_report("synthetic report\n")
+
+                self.assertFalse(outside_path.parent.exists())
+                self.assertFalse((paths["base"] / "output").exists())
+
+    def test_rejects_redirected_output_directories_and_destination(self):
+        for component in ("output", "live", "destination"):
+            with self.subTest(component=component):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    with patched_project_paths(temporary_directory) as paths:
+                        report_path = paths["live_drift_report"]
+                        report_path.parent.mkdir(parents=True)
+                        report_path.write_bytes(b"preserve me")
+                        redirected_path = {
+                            "output": paths["base"] / "output",
+                            "live": report_path.parent,
+                            "destination": report_path,
+                        }[component]
+
+                        with (
+                            patch.object(
+                                app,
+                                "_is_redirected_path",
+                                side_effect=lambda path: (
+                                    Path(path) == redirected_path
+                                ),
+                            ),
+                            patch.object(
+                                app.tempfile,
+                                "NamedTemporaryFile",
+                            ) as create_temp,
+                        ):
+                            with self.assertRaisesRegex(ValueError, "redirected"):
+                                app.publish_drift_report("new report\n")
+
+                        create_temp.assert_not_called()
+                        self.assertEqual(report_path.read_bytes(), b"preserve me")
+
+    def test_rejects_symbolic_link_destination_without_modifying_target(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            synthetic_root = Path(temporary_directory)
+            project_root = synthetic_root / "project"
+            project_root.mkdir()
+            outside_sentinel = synthetic_root / "outside-sentinel.bin"
+            sentinel_contents = b"synthetic outside sentinel"
+            outside_sentinel.write_bytes(sentinel_contents)
+
+            with patched_project_paths(project_root) as paths:
+                report_path = paths["live_drift_report"]
+                report_path.parent.mkdir(parents=True)
+                try:
+                    report_path.symlink_to(outside_sentinel)
+                except NotImplementedError as error:
+                    self.skipTest(f"Symbolic links are unavailable: {error}")
+                except OSError as error:
+                    unsupported_errnos = {errno.EACCES, errno.EPERM}
+                    for name in ("ENOSYS", "ENOTSUP", "EOPNOTSUPP"):
+                        error_number = getattr(errno, name, None)
+                        if error_number is not None:
+                            unsupported_errnos.add(error_number)
+                    if (
+                        error.errno in unsupported_errnos
+                        or getattr(error, "winerror", None) in (5, 50, 1314)
+                    ):
+                        self.skipTest(
+                            f"Symbolic link creation is unavailable: {error}"
+                        )
+                    raise
+
+                original_link_target = report_path.readlink()
+                try:
+                    with self.assertRaisesRegex(ValueError, "redirected"):
+                        app.publish_drift_report(
+                            "synthetic replacement report\n"
+                        )
+
+                    self.assertEqual(
+                        outside_sentinel.read_bytes(),
+                        sentinel_contents,
+                    )
+                    self.assertTrue(report_path.is_symlink())
+                    self.assertEqual(
+                        report_path.readlink(),
+                        original_link_target,
+                    )
+                    self.assertTrue(report_path.samefile(outside_sentinel))
+                    self.assertEqual(
+                        list(
+                            report_path.parent.glob(".drift_report.*.tmp")
+                        ),
+                        [],
+                    )
+                finally:
+                    if report_path.is_symlink():
+                        report_path.unlink()
+
+    def test_rejects_non_directory_parents_and_directory_destination(self):
+        for component in ("output", "live", "destination"):
+            with self.subTest(component=component):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    with patched_project_paths(temporary_directory) as paths:
+                        output_directory = paths["base"] / "output"
+                        if component == "output":
+                            output_directory.write_bytes(b"not a directory")
+                            preserved_path = output_directory
+                        else:
+                            output_directory.mkdir()
+                            live_directory = output_directory / "live"
+                            if component == "live":
+                                live_directory.write_bytes(b"not a directory")
+                                preserved_path = live_directory
+                            else:
+                                live_directory.mkdir()
+                                paths["live_drift_report"].mkdir()
+                                preserved_path = paths["live_drift_report"]
+                        before = (
+                            preserved_path.read_bytes()
+                            if preserved_path.is_file()
+                            else None
+                        )
+
+                        with self.assertRaises(ValueError):
+                            app.publish_drift_report("synthetic report\n")
+
+                        self.assertEqual(
+                            preserved_path.read_bytes()
+                            if preserved_path.is_file()
+                            else None,
+                            before,
+                        )
+                        self.assertEqual(
+                            preserved_path.is_dir(),
+                            component == "destination",
+                        )
+
+    def test_rejects_non_regular_destination(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                report_path = paths["live_drift_report"]
+                report_path.parent.mkdir(parents=True)
+                report_path.write_bytes(b"synthetic special file")
+                real_lstat = Path.lstat
+
+                def report_fifo(path, *args, **kwargs):
+                    if path == report_path:
+                        return SimpleNamespace(
+                            st_mode=stat.S_IFIFO | 0o600,
+                            st_file_attributes=0,
+                        )
+                    return real_lstat(path, *args, **kwargs)
+
+                with (
+                    patch.object(Path, "lstat", new=report_fifo),
+                    patch.object(
+                        app.tempfile,
+                        "NamedTemporaryFile",
+                    ) as create_temp,
+                ):
+                    with self.assertRaisesRegex(ValueError, "regular file"):
+                        app.publish_drift_report("new report\n")
+
+                create_temp.assert_not_called()
+                self.assertEqual(report_path.read_bytes(), b"synthetic special file")
+
+    def test_invalid_utf8_encoding_fails_before_filesystem_changes(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                with self.assertRaises(UnicodeEncodeError):
+                    app.publish_drift_report("invalid surrogate: \ud800")
+
+                self.assertFalse((paths["base"] / "output").exists())
+
+    def test_temporary_file_creation_failure_preserves_existing_report(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                report_path = paths["live_drift_report"]
+                report_path.parent.mkdir(parents=True)
+                report_path.write_bytes(b"previous report")
+
+                with patch.object(
+                    app.tempfile,
+                    "NamedTemporaryFile",
+                    side_effect=PermissionError("synthetic temp creation failure"),
+                ):
+                    with self.assertRaisesRegex(
+                        PermissionError,
+                        "synthetic temp creation failure",
+                    ):
+                        app.publish_drift_report("replacement\n")
+
+                self.assertEqual(report_path.read_bytes(), b"previous report")
+                self.assertEqual(
+                    list(report_path.parent.glob(".drift_report.*.tmp")),
+                    [],
+                )
+
+    def test_temporary_write_and_incomplete_write_failures_clean_up(self):
+        for failure in ("write", "incomplete"):
+            with self.subTest(failure=failure):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    with patched_project_paths(temporary_directory) as paths:
+                        report_path = paths["live_drift_report"]
+                        report_path.parent.mkdir(parents=True)
+                        report_path.write_bytes(b"previous report")
+                        created_paths = []
+                        real_named_temporary_file = app.tempfile.NamedTemporaryFile
+
+                        def create_partial_writer(*args, **kwargs):
+                            real_file = real_named_temporary_file(*args, **kwargs)
+                            created_paths.append(Path(real_file.name))
+
+                            class PartialWriter:
+                                name = real_file.name
+
+                                def __enter__(self):
+                                    real_file.__enter__()
+                                    return self
+
+                                def __exit__(self, exc_type, exc_value, traceback):
+                                    return real_file.__exit__(
+                                        exc_type,
+                                        exc_value,
+                                        traceback,
+                                    )
+
+                                def write(self, data):
+                                    partial = data[:1] if failure == "write" else data[:-1]
+                                    real_file.write(partial)
+                                    if failure == "write":
+                                        raise OSError("synthetic temp write failure")
+                                    return len(data) - 1
+
+                                def flush(self):
+                                    return real_file.flush()
+
+                            return PartialWriter()
+
+                        with patch.object(
+                            app.tempfile,
+                            "NamedTemporaryFile",
+                            side_effect=create_partial_writer,
+                        ):
+                            with self.assertRaises(OSError):
+                                app.publish_drift_report("replacement report\n")
+
+                        self.assertEqual(report_path.read_bytes(), b"previous report")
+                        self.assertEqual(len(created_paths), 1)
+                        self.assertFalse(created_paths[0].exists())
+                        self.assertEqual(
+                            list(report_path.parent.glob(".drift_report.*.tmp")),
+                            [],
+                        )
+
+    def test_replace_failure_preserves_report_and_cleans_temporary_file(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                report_path = paths["live_drift_report"]
+                report_path.parent.mkdir(parents=True)
+                report_path.write_bytes(b"previous report")
+                unrelated_temporary = report_path.parent / "unrelated.tmp"
+                unrelated_temporary.write_bytes(b"unrelated")
+
+                with patch.object(
+                    app.os,
+                    "replace",
+                    side_effect=OSError("synthetic replacement failure"),
+                ):
+                    with self.assertRaisesRegex(
+                        OSError,
+                        "synthetic replacement failure",
+                    ):
+                        app.publish_drift_report("replacement report\n")
+
+                self.assertEqual(report_path.read_bytes(), b"previous report")
+                self.assertEqual(unrelated_temporary.read_bytes(), b"unrelated")
+                self.assertEqual(
+                    list(report_path.parent.glob(".drift_report.*.tmp")),
+                    [],
+                )
+
+    def test_cleanup_failure_does_not_mask_original_failure(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                report_path = paths["live_drift_report"]
+                report_path.parent.mkdir(parents=True)
+                report_path.write_bytes(b"previous report")
+                created_paths = []
+                real_named_temporary_file = app.tempfile.NamedTemporaryFile
+                real_unlink = Path.unlink
+
+                def record_temporary_file(*args, **kwargs):
+                    temporary_file = real_named_temporary_file(*args, **kwargs)
+                    created_paths.append(Path(temporary_file.name))
+                    return temporary_file
+
+                def fail_temporary_cleanup(path, *args, **kwargs):
+                    if path in created_paths:
+                        raise OSError("synthetic cleanup failure")
+                    return real_unlink(path, *args, **kwargs)
+
+                stderr = io.StringIO()
+                with (
+                    patch.object(
+                        app.tempfile,
+                        "NamedTemporaryFile",
+                        side_effect=record_temporary_file,
+                    ),
+                    patch.object(
+                        app.os,
+                        "replace",
+                        side_effect=OSError("synthetic original failure"),
+                    ),
+                    patch.object(
+                        Path,
+                        "unlink",
+                        new=fail_temporary_cleanup,
+                    ),
+                    redirect_stderr(stderr),
+                ):
+                    with self.assertRaisesRegex(
+                        OSError,
+                        "synthetic original failure",
+                    ):
+                        app.publish_drift_report("replacement report\n")
+
+                self.assertIn("synthetic cleanup failure", stderr.getvalue())
+                self.assertEqual(report_path.read_bytes(), b"previous report")
+                self.assertEqual(len(created_paths), 1)
+                self.assertTrue(created_paths[0].is_file())
+                created_paths[0].unlink()
+
+
+class HistoricalSnapshotLoadingTests(unittest.TestCase):
+    snapshot_id = "20251218T120000123456Z"
+    alternate_snapshot_id = "20251218T120001123456Z"
+    captured_at = "2025-12-18T12:00:00.123456Z"
+    alternate_captured_at = "2025-12-18T12:00:01.123456Z"
+
+    def _valid_snapshot(self, snapshot_id=None, captured_at=None):
+        return {
+            "schema_version": snapshot_module.SNAPSHOT_SCHEMA_VERSION,
+            "snapshot_id": snapshot_id or self.snapshot_id,
+            "captured_at": captured_at or self.captured_at,
+            "source": "live",
+            "systems": [
+                make_system("synthetic-linux", "Linux"),
+                make_system("synthetic-windows", "Windows"),
+            ],
+        }
+
+    def _snapshot_directory(self, paths):
+        return paths["base"] / "local" / "snapshots"
+
+    def _write_snapshot(self, paths, snapshot_id, snapshot=None, content=None):
+        snapshot_path = (
+            self._snapshot_directory(paths) / f"{snapshot_id}.json"
+        )
+        snapshot_path.parent.mkdir(parents=True, exist_ok=True)
+        if content is not None:
+            snapshot_path.write_bytes(content)
+        else:
+            write_json(
+                snapshot_path,
+                self._valid_snapshot() if snapshot is None else snapshot,
+            )
+        return snapshot_path
+
+    def _directory_state(self, directory):
+        if not directory.exists():
+            return None
+        if not directory.is_dir():
+            return ("not-directory", directory.read_bytes())
+        return tuple(
+            (
+                path.name,
+                path.read_bytes() if path.is_file() else "directory",
+            )
+            for path in sorted(directory.iterdir())
+        )
+
+    def test_valid_snapshot_is_preserved_and_fully_validated_before_return(self):
+        snapshot = self._valid_snapshot()
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                snapshot_path = self._write_snapshot(
+                    paths,
+                    self.snapshot_id,
+                    snapshot=snapshot,
+                )
+                original_content = snapshot_path.read_bytes()
+                validation_order = []
+                real_validate_snapshot = app.validate_snapshot
+                real_validate_system = app.validate_system
+
+                def validate_envelope(value):
+                    validation_order.append("envelope")
+                    return real_validate_snapshot(value)
+
+                def validate_system_fields(system):
+                    validation_order.append(system["hostname"])
+                    return real_validate_system(system)
+
+                with (
+                    patch.object(
+                        app,
+                        "validate_snapshot",
+                        side_effect=validate_envelope,
+                    ) as validate_snapshot,
+                    patch.object(
+                        app,
+                        "validate_system",
+                        side_effect=validate_system_fields,
+                    ) as validate_system,
+                ):
+                    loaded_snapshot = app.load_snapshot(self.snapshot_id)
+
+                self.assertEqual(loaded_snapshot, snapshot)
+                self.assertEqual(
+                    validation_order,
+                    ["envelope", "synthetic-linux", "synthetic-windows"],
+                )
+                validate_snapshot.assert_called_once_with(snapshot)
+                self.assertEqual(validate_system.call_count, 2)
+                self.assertEqual(snapshot_path.read_bytes(), original_content)
+
+    def test_invalid_ids_and_traversal_are_rejected_before_json_loading(self):
+        invalid_ids = (
+            "not-a-snapshot-id",
+            "../outside",
+            "..\\outside",
+            "20251218/../../outside",
+        )
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                with (
+                    patch.object(app, "load_json_file") as load_json,
+                    patch.object(
+                        app,
+                        "validate_live_output_path",
+                    ) as validate_path,
+                ):
+                    for snapshot_id in invalid_ids:
+                        with self.subTest(snapshot_id=snapshot_id):
+                            with self.assertRaises(ValueError):
+                                app.load_snapshot(snapshot_id)
+
+                load_json.assert_not_called()
+                validate_path.assert_not_called()
+                self.assertFalse((paths["base"] / "local").exists())
+
+    def test_missing_snapshot_directory_is_rejected_without_creation(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                with patch.object(app, "load_json_file") as load_json:
+                    with self.assertRaises(ValueError):
+                        app.load_snapshot(self.snapshot_id)
+
+                load_json.assert_not_called()
+                self.assertFalse((paths["base"] / "local").exists())
+
+    def test_missing_file_does_not_fall_back_to_an_alternative_snapshot(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                alternate_snapshot = self._valid_snapshot(
+                    self.alternate_snapshot_id,
+                    self.alternate_captured_at,
+                )
+                alternate_path = self._write_snapshot(
+                    paths,
+                    self.alternate_snapshot_id,
+                    snapshot=alternate_snapshot,
+                )
+                before = self._directory_state(alternate_path.parent)
+
+                with self.assertRaises(FileNotFoundError):
+                    app.load_snapshot(self.snapshot_id)
+
+                self.assertEqual(
+                    self._directory_state(alternate_path.parent),
+                    before,
+                )
+                self.assertFalse(
+                    (alternate_path.parent / f"{self.snapshot_id}.json").exists()
+                )
+
+    def test_malformed_json_is_rejected_without_modifying_snapshot_files(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                snapshot_path = self._write_snapshot(
+                    paths,
+                    self.snapshot_id,
+                    content=b"{",
+                )
+                before = self._directory_state(snapshot_path.parent)
+
+                with self.assertRaises(json.JSONDecodeError):
+                    app.load_snapshot(self.snapshot_id)
+
+                self.assertEqual(
+                    self._directory_state(snapshot_path.parent),
+                    before,
+                )
+
+    def test_invalid_utf8_is_rejected_without_modifying_snapshot_files(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                snapshot_path = self._write_snapshot(
+                    paths,
+                    self.snapshot_id,
+                    content=b"\xff",
+                )
+                before = self._directory_state(snapshot_path.parent)
+
+                with self.assertRaises(UnicodeDecodeError):
+                    app.load_snapshot(self.snapshot_id)
+
+                self.assertEqual(
+                    self._directory_state(snapshot_path.parent),
+                    before,
+                )
+
+    def test_permission_errors_propagate_from_snapshot_read(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                snapshot_path = self._write_snapshot(paths, self.snapshot_id)
+                before = self._directory_state(snapshot_path.parent)
+                real_open = Path.open
+
+                def deny_snapshot_open(path, *args, **kwargs):
+                    if path == snapshot_path:
+                        raise PermissionError("synthetic snapshot read denial")
+                    return real_open(path, *args, **kwargs)
+
+                with patch.object(Path, "open", new=deny_snapshot_open):
+                    with self.assertRaisesRegex(
+                        PermissionError,
+                        "synthetic snapshot read denial",
+                    ):
+                        app.load_snapshot(self.snapshot_id)
+
+                self.assertEqual(
+                    self._directory_state(snapshot_path.parent),
+                    before,
+                )
+
+    def test_unsupported_schema_versions_are_rejected_without_file_changes(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                for schema_version in (2, True, 1.0, "1"):
+                    with self.subTest(schema_version=schema_version):
+                        snapshot = self._valid_snapshot()
+                        snapshot["schema_version"] = schema_version
+                        snapshot_path = self._write_snapshot(
+                            paths,
+                            self.snapshot_id,
+                            snapshot=snapshot,
+                        )
+                        before = self._directory_state(snapshot_path.parent)
+
+                        with self.assertRaises(ValueError):
+                            app.load_snapshot(self.snapshot_id)
+
+                        self.assertEqual(
+                            self._directory_state(snapshot_path.parent),
+                            before,
+                        )
+
+    def test_internal_snapshot_id_must_match_requested_filename(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                mismatched_snapshot = self._valid_snapshot(
+                    self.alternate_snapshot_id,
+                    self.alternate_captured_at,
+                )
+                snapshot_path = self._write_snapshot(
+                    paths,
+                    self.snapshot_id,
+                    snapshot=mismatched_snapshot,
+                )
+                before = self._directory_state(snapshot_path.parent)
+
+                with self.assertRaisesRegex(ValueError, "does not match"):
+                    app.load_snapshot(self.snapshot_id)
+
+                self.assertEqual(
+                    self._directory_state(snapshot_path.parent),
+                    before,
+                )
+
+    def test_invalid_system_fields_are_rejected_without_file_changes(self):
+        invalid_cases = (
+            (
+                "missing required field",
+                lambda system: system.pop("firewall_enabled"),
+            ),
+            (
+                "invalid firewall",
+                lambda system: system.__setitem__("firewall_enabled", "true"),
+            ),
+            (
+                "out-of-range disk",
+                lambda system: system.__setitem__("disk_free_percent", 101),
+            ),
+            (
+                "boolean disk",
+                lambda system: system.__setitem__("disk_free_percent", True),
+            ),
+            (
+                "NaN disk",
+                lambda system: system.__setitem__(
+                    "disk_free_percent",
+                    float("nan"),
+                ),
+            ),
+            (
+                "infinite disk",
+                lambda system: system.__setitem__(
+                    "disk_free_percent",
+                    float("inf"),
+                ),
+            ),
+            (
+                "negative infinite disk",
+                lambda system: system.__setitem__(
+                    "disk_free_percent",
+                    float("-inf"),
+                ),
+            ),
+        )
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                for label, invalidate_system in invalid_cases:
+                    with self.subTest(case=label):
+                        snapshot = self._valid_snapshot()
+                        invalidate_system(snapshot["systems"][0])
+                        snapshot_path = self._write_snapshot(
+                            paths,
+                            self.snapshot_id,
+                            snapshot=snapshot,
+                        )
+                        before = self._directory_state(snapshot_path.parent)
+
+                        with self.assertRaises(ValueError):
+                            app.load_snapshot(self.snapshot_id)
+
+                        self.assertEqual(
+                            self._directory_state(snapshot_path.parent),
+                            before,
+                        )
+
+    def test_redirected_local_snapshots_and_final_paths_are_rejected(self):
+        for component in ("local", "snapshots", "final"):
+            with self.subTest(component=component):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    with patched_project_paths(temporary_directory) as paths:
+                        snapshot_path = self._write_snapshot(
+                            paths,
+                            self.snapshot_id,
+                        )
+                        local_path = paths["base"] / "local"
+                        snapshots_path = snapshot_path.parent
+                        redirected_path = {
+                            "local": local_path,
+                            "snapshots": snapshots_path,
+                            "final": snapshot_path,
+                        }[component]
+                        before = self._directory_state(snapshots_path)
+                        redirected_checks = []
+
+                        def is_redirected(path):
+                            path = Path(path)
+                            redirected_checks.append(path)
+                            return path == redirected_path
+
+                        with (
+                            patch.object(
+                                app,
+                                "_is_redirected_path",
+                                side_effect=is_redirected,
+                            ),
+                            patch.object(app, "load_json_file") as load_json,
+                        ):
+                            with self.assertRaisesRegex(ValueError, "redirected"):
+                                app.load_snapshot(self.snapshot_id)
+
+                        self.assertIn(redirected_path, redirected_checks)
+                        load_json.assert_not_called()
+                        self.assertEqual(
+                            self._directory_state(snapshots_path),
+                            before,
+                        )
+
+    def test_non_directory_parent_components_are_rejected(self):
+        for component in ("local", "snapshots"):
+            with self.subTest(component=component):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    with patched_project_paths(temporary_directory) as paths:
+                        local_path = paths["base"] / "local"
+                        if component == "local":
+                            local_path.write_bytes(b"local file")
+                            path_to_check = local_path
+                        else:
+                            local_path.mkdir()
+                            path_to_check = local_path / "snapshots"
+                            path_to_check.write_bytes(b"snapshots file")
+                        before = path_to_check.read_bytes()
+
+                        with patch.object(app, "load_json_file") as load_json:
+                            with self.assertRaisesRegex(
+                                ValueError,
+                                "not a directory",
+                            ):
+                                app.load_snapshot(self.snapshot_id)
+
+                        load_json.assert_not_called()
+                        self.assertEqual(path_to_check.read_bytes(), before)
+
+    def test_directory_at_final_snapshot_path_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                snapshot_path = self._snapshot_directory(paths) / (
+                    f"{self.snapshot_id}.json"
+                )
+                snapshot_path.mkdir(parents=True)
+                before = self._directory_state(snapshot_path.parent)
+
+                with patch.object(app, "load_json_file") as load_json:
+                    with self.assertRaisesRegex(ValueError, "destination is a directory"):
+                        app.load_snapshot(self.snapshot_id)
+
+                load_json.assert_not_called()
+                self.assertEqual(
+                    self._directory_state(snapshot_path.parent),
+                    before,
+                )
+
+    def test_non_regular_snapshot_file_is_rejected_before_json_loading(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                snapshot_path = self._write_snapshot(paths, self.snapshot_id)
+                before = self._directory_state(snapshot_path.parent)
+                real_lstat = Path.lstat
+
+                def report_fifo(path, *args, **kwargs):
+                    if path == snapshot_path:
+                        return SimpleNamespace(
+                            st_mode=stat.S_IFIFO | 0o600,
+                            st_file_attributes=0,
+                        )
+                    return real_lstat(path, *args, **kwargs)
+
+                with (
+                    patch.object(Path, "lstat", new=report_fifo),
+                    patch.object(app, "load_json_file") as load_json,
+                ):
+                    with self.assertRaisesRegex(ValueError, "regular file"):
+                        app.load_snapshot(self.snapshot_id)
+
+                load_json.assert_not_called()
+                self.assertEqual(
+                    self._directory_state(snapshot_path.parent),
+                    before,
+                )
+
+
+class SnapshotDiscoveryTests(unittest.TestCase):
+    def test_missing_and_empty_snapshot_directories_return_empty(self):
+        cases = ("missing local", "missing snapshots", "empty snapshots")
+        for case in cases:
+            with self.subTest(case=case):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    with patched_project_paths(temporary_directory) as paths:
+                        local_directory = paths["base"] / "local"
+                        if case != "missing local":
+                            local_directory.mkdir()
+                        if case == "empty snapshots":
+                            snapshot_directory(paths).mkdir()
+                        before = snapshot_directory_state(local_directory)
+
+                        self.assertEqual(app.discover_snapshot_ids(), [])
+
+                        self.assertEqual(
+                            snapshot_directory_state(local_directory),
+                            before,
+                        )
+
+    def test_sorts_candidates_ignores_unrelated_entries_and_never_loads_json(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                directory = snapshot_directory(paths)
+                directory.mkdir(parents=True)
+                for snapshot_id in (
+                    SNAPSHOT_ID_CURRENT,
+                    SNAPSHOT_ID_OLDER,
+                    SNAPSHOT_ID_BASELINE,
+                ):
+                    (directory / f"{snapshot_id}.json").write_bytes(b"not JSON")
+                (directory / f"{SNAPSHOT_ID_OLDER}.json.tmp").write_bytes(b"temp")
+                (directory / "notes.txt").write_text("unrelated", encoding="utf-8")
+                before = snapshot_directory_state(directory)
+
+                with patch.object(app, "load_json_file") as load_json:
+                    discovered = app.discover_snapshot_ids()
+
+                self.assertEqual(
+                    discovered,
+                    [
+                        SNAPSHOT_ID_OLDER,
+                        SNAPSHOT_ID_BASELINE,
+                        SNAPSHOT_ID_CURRENT,
+                    ],
+                )
+                load_json.assert_not_called()
+                self.assertEqual(snapshot_directory_state(directory), before)
+
+    def test_rejects_malformed_snapshot_filenames(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                directory = snapshot_directory(paths)
+                directory.mkdir(parents=True)
+                (directory / "not-a-snapshot.json").write_text(
+                    "{}",
+                    encoding="utf-8",
+                )
+
+                with self.assertRaises(ValueError):
+                    app.discover_snapshot_ids()
+
+    def test_rejects_noncanonical_json_extension(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                directory = snapshot_directory(paths)
+                directory.mkdir(parents=True)
+                (directory / f"{SNAPSHOT_ID_BASELINE}.JSON").write_text(
+                    "{}",
+                    encoding="utf-8",
+                )
+
+                with self.assertRaisesRegex(ValueError, "exact form"):
+                    app.discover_snapshot_ids()
+
+    def test_rejects_directories_and_non_regular_snapshot_entries(self):
+        for file_type in ("directory", "fifo"):
+            with self.subTest(file_type=file_type):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    with patched_project_paths(temporary_directory) as paths:
+                        directory = snapshot_directory(paths)
+                        directory.mkdir(parents=True)
+                        candidate = directory / f"{SNAPSHOT_ID_BASELINE}.json"
+                        if file_type == "directory":
+                            candidate.mkdir()
+                            path_lstat_patch = contextlib.nullcontext()
+                        else:
+                            candidate.write_bytes(b"synthetic special file")
+                            real_lstat = Path.lstat
+
+                            def report_fifo(path, *args, **kwargs):
+                                if path == candidate:
+                                    return SimpleNamespace(
+                                        st_mode=stat.S_IFIFO | 0o600,
+                                        st_file_attributes=0,
+                                    )
+                                return real_lstat(path, *args, **kwargs)
+
+                            path_lstat_patch = patch.object(
+                                Path,
+                                "lstat",
+                                new=report_fifo,
+                            )
+
+                        with (
+                            path_lstat_patch,
+                            patch.object(app, "load_json_file") as load_json,
+                        ):
+                            with self.assertRaisesRegex(
+                                ValueError,
+                                "regular file",
+                            ):
+                                app.discover_snapshot_ids()
+
+                        load_json.assert_not_called()
+
+    def test_rejects_redirected_directories_candidates_and_non_directory_parents(self):
+        for component in ("local", "snapshots", "candidate"):
+            with self.subTest(component=component):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    with patched_project_paths(temporary_directory) as paths:
+                        candidate = write_snapshot_fixture(
+                            paths,
+                            SNAPSHOT_ID_BASELINE,
+                        )
+                        redirected_path = {
+                            "local": paths["base"] / "local",
+                            "snapshots": candidate.parent,
+                            "candidate": candidate,
+                        }[component]
+
+                        with patch.object(
+                            app,
+                            "_is_redirected_path",
+                            side_effect=lambda path: Path(path) == redirected_path,
+                        ):
+                            with self.assertRaisesRegex(ValueError, "redirected"):
+                                app.discover_snapshot_ids()
+
+        for component in ("local", "snapshots"):
+            with self.subTest(non_directory=component):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    with patched_project_paths(temporary_directory) as paths:
+                        local_directory = paths["base"] / "local"
+                        if component == "local":
+                            local_directory.write_bytes(b"not a directory")
+                            non_directory = local_directory
+                        else:
+                            local_directory.mkdir()
+                            non_directory = local_directory / "snapshots"
+                            non_directory.write_bytes(b"not a directory")
+
+                        with self.assertRaisesRegex(ValueError, "not a directory"):
+                            app.discover_snapshot_ids()
+
+    def test_propagates_snapshot_directory_permission_errors(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                directory = snapshot_directory(paths)
+                directory.mkdir(parents=True)
+                real_iterdir = Path.iterdir
+
+                def deny_directory_read(path):
+                    if path == directory:
+                        raise PermissionError("synthetic directory read denial")
+                    return real_iterdir(path)
+
+                with patch.object(Path, "iterdir", new=deny_directory_read):
+                    with self.assertRaisesRegex(
+                        PermissionError,
+                        "synthetic directory read denial",
+                    ):
+                        app.discover_snapshot_ids()
+
+
+class SnapshotSelectionTests(unittest.TestCase):
+    def test_automatic_selection_rejects_empty_or_single_snapshot_history(self):
+        for history_size in (0, 1):
+            with self.subTest(history_size=history_size):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    with patched_project_paths(temporary_directory) as paths:
+                        if history_size:
+                            write_snapshot_fixture(paths, SNAPSHOT_ID_OLDER)
+
+                        with self.assertRaisesRegex(ValueError, "At least two"):
+                            app.select_snapshots()
+
+    def test_automatic_selection_loads_only_the_two_latest_snapshots(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                older_path = write_snapshot_fixture(
+                    paths,
+                    SNAPSHOT_ID_OLDER,
+                    content=b"corrupt and deliberately unselected",
+                )
+                baseline_path = write_snapshot_fixture(
+                    paths,
+                    SNAPSHOT_ID_BASELINE,
+                )
+                current_path = write_snapshot_fixture(
+                    paths,
+                    SNAPSHOT_ID_CURRENT,
+                )
+                before = snapshot_directory_state(baseline_path.parent)
+                real_loader = app.load_json_file
+
+                with patch.object(
+                    app,
+                    "load_json_file",
+                    wraps=real_loader,
+                ) as load_json:
+                    baseline, current = app.select_snapshots()
+
+                self.assertEqual(baseline["snapshot_id"], SNAPSHOT_ID_BASELINE)
+                self.assertEqual(current["snapshot_id"], SNAPSHOT_ID_CURRENT)
+                self.assertEqual(
+                    [call.args[0] for call in load_json.call_args_list],
+                    [baseline_path, current_path],
+                )
+                self.assertEqual(older_path.read_bytes(), b"corrupt and deliberately unselected")
+                self.assertEqual(snapshot_directory_state(baseline_path.parent), before)
+
+    def test_manual_selection_loads_only_requested_fully_validated_snapshots(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                unrelated_path = write_snapshot_fixture(
+                    paths,
+                    SNAPSHOT_ID_OLDER,
+                    content=b"unrelated corrupt JSON",
+                )
+                baseline_path = write_snapshot_fixture(
+                    paths,
+                    SNAPSHOT_ID_BASELINE,
+                )
+                current_path = write_snapshot_fixture(
+                    paths,
+                    SNAPSHOT_ID_CURRENT,
+                )
+                before = snapshot_directory_state(baseline_path.parent)
+                real_loader = app.load_json_file
+                real_validate_snapshot = app.validate_snapshot
+                real_validate_system = app.validate_system
+
+                with (
+                    patch.object(
+                        app,
+                        "discover_snapshot_ids",
+                        side_effect=AssertionError(
+                            "Manual selection must not discover snapshots"
+                        ),
+                    ) as discover,
+                    patch.object(
+                        app,
+                        "load_json_file",
+                        wraps=real_loader,
+                    ) as load_json,
+                    patch.object(
+                        app,
+                        "validate_snapshot",
+                        wraps=real_validate_snapshot,
+                    ) as validate_snapshot,
+                    patch.object(
+                        app,
+                        "validate_system",
+                        wraps=real_validate_system,
+                    ) as validate_system,
+                ):
+                    baseline, current = app.select_snapshots(
+                        SNAPSHOT_ID_BASELINE,
+                        SNAPSHOT_ID_CURRENT,
+                    )
+
+                self.assertEqual(baseline["snapshot_id"], SNAPSHOT_ID_BASELINE)
+                self.assertEqual(current["snapshot_id"], SNAPSHOT_ID_CURRENT)
+                discover.assert_not_called()
+                self.assertEqual(
+                    [call.args[0] for call in load_json.call_args_list],
+                    [baseline_path, current_path],
+                )
+                self.assertEqual(validate_snapshot.call_count, 2)
+                self.assertEqual(validate_system.call_count, 4)
+                self.assertEqual(
+                    unrelated_path.read_bytes(),
+                    b"unrelated corrupt JSON",
+                )
+                self.assertEqual(snapshot_directory_state(baseline_path.parent), before)
+
+    def test_rejects_incomplete_invalid_identical_and_reversed_selections(self):
+        cases = (
+            ("missing baseline", None, SNAPSHOT_ID_CURRENT),
+            ("missing current", SNAPSHOT_ID_BASELINE, None),
+            ("invalid baseline", "../outside", SNAPSHOT_ID_CURRENT),
+            ("invalid current", SNAPSHOT_ID_BASELINE, ""),
+            ("identical IDs", SNAPSHOT_ID_BASELINE, SNAPSHOT_ID_BASELINE),
+            ("reversed IDs", SNAPSHOT_ID_CURRENT, SNAPSHOT_ID_BASELINE),
+        )
+        for label, baseline_id, current_id in cases:
+            with self.subTest(case=label):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    with patched_project_paths(temporary_directory):
+                        with (
+                            patch.object(app, "discover_snapshot_ids") as discover,
+                            patch.object(app, "load_json_file") as load_json,
+                        ):
+                            with self.assertRaises(ValueError):
+                                app.select_snapshots(baseline_id, current_id)
+
+                        discover.assert_not_called()
+                        load_json.assert_not_called()
+
+    def test_missing_selected_snapshot_fails_without_fallback(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                alternative_path = write_snapshot_fixture(
+                    paths,
+                    SNAPSHOT_ID_CURRENT,
+                )
+                before = snapshot_directory_state(alternative_path.parent)
+
+                with self.assertRaises(FileNotFoundError):
+                    app.select_snapshots(
+                        SNAPSHOT_ID_BASELINE,
+                        SNAPSHOT_ID_CURRENT,
+                    )
+
+                self.assertEqual(snapshot_directory_state(alternative_path.parent), before)
+                self.assertFalse(
+                    (alternative_path.parent / f"{SNAPSHOT_ID_BASELINE}.json").exists()
+                )
+
+    def test_corrupt_automatic_selection_fails_without_trying_an_older_snapshot(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                older_path = write_snapshot_fixture(
+                    paths,
+                    SNAPSHOT_ID_OLDER,
+                )
+                baseline_path = write_snapshot_fixture(
+                    paths,
+                    SNAPSHOT_ID_BASELINE,
+                )
+                current_path = write_snapshot_fixture(
+                    paths,
+                    SNAPSHOT_ID_CURRENT,
+                    content=b"{",
+                )
+                before = snapshot_directory_state(current_path.parent)
+                real_loader = app.load_json_file
+
+                with patch.object(
+                    app,
+                    "load_json_file",
+                    wraps=real_loader,
+                ) as load_json:
+                    with self.assertRaises(json.JSONDecodeError):
+                        app.select_snapshots()
+
+                self.assertEqual(
+                    [call.args[0] for call in load_json.call_args_list],
+                    [baseline_path, current_path],
+                )
+                self.assertTrue(older_path.is_file())
+                self.assertEqual(snapshot_directory_state(current_path.parent), before)
+
+    def test_selected_snapshots_reject_invalid_full_system_fields(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                invalid_snapshot = make_snapshot_fixture(SNAPSHOT_ID_BASELINE)
+                invalid_snapshot["systems"][0]["firewall_enabled"] = "false"
+                baseline_path = write_snapshot_fixture(
+                    paths,
+                    SNAPSHOT_ID_BASELINE,
+                    snapshot=invalid_snapshot,
+                )
+                write_snapshot_fixture(paths, SNAPSHOT_ID_CURRENT)
+                before = snapshot_directory_state(baseline_path.parent)
+
+                with self.assertRaisesRegex(ValueError, "firewall_enabled"):
+                    app.select_snapshots(
+                        SNAPSHOT_ID_BASELINE,
+                        SNAPSHOT_ID_CURRENT,
+                    )
+
+                self.assertEqual(snapshot_directory_state(baseline_path.parent), before)
+
+
+class SnapshotCLIArgumentTests(unittest.TestCase):
+    def _assert_invalid_arguments_do_not_dispatch(self, arguments):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory):
+                with (
+                    block_cli_workflows() as workflows,
+                    redirect_stderr(io.StringIO()),
+                ):
+                    with self.assertRaises(SystemExit) as raised:
+                        app.main(arguments)
+
+                self.assertEqual(raised.exception.code, 2)
+                for workflow in workflows.values():
+                    workflow.assert_not_called()
+
+    def test_help_lists_snapshot_cli_options(self):
+        with (
+            block_cli_workflows() as workflows,
+            redirect_stdout(io.StringIO()) as stdout,
+        ):
+            with self.assertRaises(SystemExit) as raised:
+                app.main(["--help"])
+
+        self.assertEqual(raised.exception.code, 0)
+        for option in ("--list-snapshots", "--compare", "--baseline", "--current"):
+            with self.subTest(option=option):
+                self.assertIn(option, stdout.getvalue())
+        for workflow in workflows.values():
+            workflow.assert_not_called()
+
+    def test_snapshot_modes_are_mutually_exclusive(self):
+        modes = ("--direct", "--live", "--list-snapshots", "--compare")
+        combinations = (
+            (left, right)
+            for index, left in enumerate(modes)
+            for right in modes[index + 1:]
+        )
+        for left, right in combinations:
+            with self.subTest(left=left, right=right):
+                self._assert_invalid_arguments_do_not_dispatch([left, right])
+
+    def test_snapshot_modifier_requires_live_mode(self):
+        cases = (
+            ["--snapshot"],
+            ["--direct", "--snapshot"],
+            ["--compare", "--snapshot"],
+            ["--list-snapshots", "--snapshot"],
+        )
+        for arguments in cases:
+            with self.subTest(arguments=arguments):
+                self._assert_invalid_arguments_do_not_dispatch(arguments)
+
+    def test_baseline_and_current_arguments_require_complete_compare_selection(self):
+        cases = (
+            ["--baseline", SNAPSHOT_ID_BASELINE],
+            ["--current", SNAPSHOT_ID_CURRENT],
+            ["--baseline", SNAPSHOT_ID_BASELINE, "--current", SNAPSHOT_ID_CURRENT],
+            ["--compare", "--baseline", SNAPSHOT_ID_BASELINE],
+            ["--compare", "--current", SNAPSHOT_ID_CURRENT],
+        )
+        for arguments in cases:
+            with self.subTest(arguments=arguments):
+                self._assert_invalid_arguments_do_not_dispatch(arguments)
+
+    def test_invalid_explicit_ids_exit_two_before_workflows(self):
+        cases = (
+            [
+                "--compare",
+                "--baseline",
+                "",
+                "--current",
+                SNAPSHOT_ID_CURRENT,
+            ],
+            [
+                "--compare",
+                "--baseline",
+                "not-an-id",
+                "--current",
+                SNAPSHOT_ID_CURRENT,
+            ],
+            [
+                "--compare",
+                "--baseline",
+                SNAPSHOT_ID_BASELINE,
+                "--current",
+                "../outside",
+            ],
+        )
+        for arguments in cases:
+            with self.subTest(arguments=arguments):
+                self._assert_invalid_arguments_do_not_dispatch(arguments)
+
+    def test_identical_and_reversed_ids_exit_two_before_workflows(self):
+        cases = (
+            [
+                "--compare",
+                "--baseline",
+                SNAPSHOT_ID_BASELINE,
+                "--current",
+                SNAPSHOT_ID_BASELINE,
+            ],
+            [
+                "--compare",
+                "--baseline",
+                SNAPSHOT_ID_CURRENT,
+                "--current",
+                SNAPSHOT_ID_BASELINE,
+            ],
+        )
+        for arguments in cases:
+            with self.subTest(arguments=arguments):
+                self._assert_invalid_arguments_do_not_dispatch(arguments)
+
+
+class SnapshotCLIWorkflowTests(unittest.TestCase):
+    def _comparison_pair(self, paths):
+        baseline = make_snapshot_fixture(
+            SNAPSHOT_ID_BASELINE,
+            systems=[
+                make_system("synthetic-old-linux", "Linux", False, 10),
+                make_system("synthetic-stable-windows", "Windows", False, 10),
+            ],
+        )
+        current = make_snapshot_fixture(
+            SNAPSHOT_ID_CURRENT,
+            systems=[
+                make_system("synthetic-new-linux", "Linux", False, 10),
+                make_system("synthetic-stable-windows", "Windows", False, 50),
+            ],
+        )
+        baseline_path = write_snapshot_fixture(
+            paths,
+            SNAPSHOT_ID_BASELINE,
+            snapshot=baseline,
+        )
+        current_path = write_snapshot_fixture(
+            paths,
+            SNAPSHOT_ID_CURRENT,
+            snapshot=current,
+        )
+        return baseline, current, baseline_path, current_path
+
+    def test_empty_listing_succeeds_without_creating_directories(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                output = io.StringIO()
+                with (
+                    block_collectors() as collectors,
+                    patch.object(app, "load_json_file") as load_json,
+                    redirect_stdout(output),
+                ):
+                    result = app.main(["--list-snapshots"])
+
+                self.assertEqual(result, 0)
+                self.assertIn("No snapshot files found", output.getvalue())
+                self.assertIn("not fully validated", output.getvalue())
+                self.assertFalse((paths["base"] / "local").exists())
+                self.assertFalse((paths["base"] / "output").exists())
+                load_json.assert_not_called()
+                for collector in collectors.values():
+                    collector.assert_not_called()
+
+    def test_listing_shows_sorted_utc_timestamps_without_loading_contents(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                directory = snapshot_directory(paths)
+                directory.mkdir(parents=True)
+                for snapshot_id in (SNAPSHOT_ID_CURRENT, SNAPSHOT_ID_OLDER):
+                    (directory / f"{snapshot_id}.json").write_bytes(b"not JSON")
+                (directory / f"{SNAPSHOT_ID_BASELINE}.json.tmp").write_bytes(b"temp")
+                before = snapshot_directory_state(directory)
+                paths["report"].parent.mkdir(parents=True)
+                paths["report"].write_bytes(b"existing simulated report")
+                paths["live_report"].parent.mkdir(parents=True)
+                paths["live_report"].write_bytes(b"existing live report")
+                report_contents = {
+                    paths["report"]: paths["report"].read_bytes(),
+                    paths["live_report"]: paths["live_report"].read_bytes(),
+                }
+                output = io.StringIO()
+
+                with (
+                    block_collectors() as collectors,
+                    patch.object(app, "load_json_file") as load_json,
+                    redirect_stdout(output),
+                ):
+                    result = app.main(["--list-snapshots"])
+
+                self.assertEqual(result, 0)
+                text = output.getvalue()
+                self.assertIn("not fully validated", text)
+                expected_rows = (
+                    f"{SNAPSHOT_ID_OLDER} | 2025-01-01T00:00:00.000001Z",
+                    f"{SNAPSHOT_ID_CURRENT} | 2025-01-01T00:00:00.000003Z",
+                )
+                self.assertLess(text.index(expected_rows[0]), text.index(expected_rows[1]))
+                for row in expected_rows:
+                    self.assertIn(row, text)
+                load_json.assert_not_called()
+                self.assertEqual(snapshot_directory_state(directory), before)
+                for report_path, original_contents in report_contents.items():
+                    self.assertEqual(report_path.read_bytes(), original_contents)
+                for collector in collectors.values():
+                    collector.assert_not_called()
+
+    def test_automatic_comparison_reports_counts_and_preserves_reports(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                _, _, baseline_path, current_path = self._comparison_pair(paths)
+                snapshot_before = snapshot_directory_state(baseline_path.parent)
+                paths["report"].parent.mkdir(parents=True)
+                paths["report"].write_bytes(b"existing simulated report")
+                paths["live_report"].parent.mkdir(parents=True)
+                paths["live_report"].write_bytes(b"existing live report")
+                report_contents = {
+                    paths["report"]: paths["report"].read_bytes(),
+                    paths["live_report"]: paths["live_report"].read_bytes(),
+                }
+                output = io.StringIO()
+                real_loader = app.load_json_file
+
+                with (
+                    block_collectors() as collectors,
+                    patch.object(
+                        app,
+                        "load_json_file",
+                        wraps=real_loader,
+                    ) as load_json,
+                    redirect_stdout(output),
+                ):
+                    result = app.main(["--compare"])
+
+                self.assertEqual(result, 0)
+                text = output.getvalue()
+                drift_report = paths["live_drift_report"].read_text(
+                    encoding="utf-8"
+                )
+                self.assertIn(SNAPSHOT_ID_BASELINE, text)
+                self.assertIn("2025-01-01T00:00:00.000002Z", text)
+                self.assertIn(SNAPSHOT_ID_CURRENT, text)
+                self.assertIn("2025-01-01T00:00:00.000003Z", text)
+                self.assertIn(
+                    f"Drift report published to {paths['live_drift_report']}",
+                    text,
+                )
+                expected_counts = (
+                    "MATCHED systems: 1",
+                    "NEW systems: 1",
+                    "MISSING systems: 1",
+                    "NEW findings: 2",
+                    "RESOLVED findings: 1",
+                    "PERSISTENT findings: 1",
+                    "UNVERIFIED findings: 2",
+                    "Total raw field changes: 1",
+                )
+                for expected in expected_counts:
+                    with self.subTest(summary=expected):
+                        self.assertIn(expected, text)
+                self.assertNotIn("not yet implemented", text)
+                self.assertIn("SECURITY DRIFT REPORT", drift_report)
+                self.assertIn(f'ID="{SNAPSHOT_ID_BASELINE}"', drift_report)
+                self.assertIn(f'ID="{SNAPSHOT_ID_CURRENT}"', drift_report)
+                self.assertIn(
+                    'captured_at="2025-01-01T00:00:00.000002Z"',
+                    drift_report,
+                )
+                self.assertIn(
+                    'captured_at="2025-01-01T00:00:00.000003Z"',
+                    drift_report,
+                )
+                self.assertIn(
+                    f"schema_version={snapshot_module.SNAPSHOT_SCHEMA_VERSION}",
+                    drift_report,
+                )
+                self.assertIn('source="live"', drift_report)
+                report_counts = (
+                    "System counts:\n"
+                    "  MATCHED: 1\n"
+                    "  NEW: 1\n"
+                    "  MISSING: 1",
+                    "Finding counts:\n"
+                    "  NEW: 2\n"
+                    "  RESOLVED: 1\n"
+                    "  PERSISTENT: 1\n"
+                    "  UNVERIFIED: 2",
+                    "Total raw field changes: 1",
+                )
+                for expected in report_counts:
+                    with self.subTest(report_summary=expected):
+                        self.assertIn(expected, drift_report)
+                self.assertIn('Rule ID="R1"; State="NEW"', drift_report)
+                self.assertIn(
+                    'Current: severity="HIGH"; '
+                    'description="Firewall is disabled."',
+                    drift_report,
+                )
+                self.assertEqual(
+                    [call.args[0] for call in load_json.call_args_list],
+                    [baseline_path, current_path],
+                )
+                self.assertEqual(snapshot_directory_state(baseline_path.parent), snapshot_before)
+                for report_path, original_contents in report_contents.items():
+                    self.assertEqual(report_path.read_bytes(), original_contents)
+                for collector in collectors.values():
+                    collector.assert_not_called()
+
+    def test_manual_comparison_matches_automatic_comparison_output(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                _, _, baseline_path, _ = self._comparison_pair(paths)
+                snapshot_before = snapshot_directory_state(baseline_path.parent)
+                automatic_output = io.StringIO()
+                manual_output = io.StringIO()
+
+                with block_collectors():
+                    with redirect_stdout(automatic_output):
+                        automatic_result = app.main(["--compare"])
+                    with redirect_stdout(manual_output):
+                        manual_result = app.main([
+                            "--compare",
+                            "--baseline",
+                            SNAPSHOT_ID_BASELINE,
+                            "--current",
+                            SNAPSHOT_ID_CURRENT,
+                        ])
+
+                self.assertEqual(automatic_result, 0)
+                self.assertEqual(manual_result, 0)
+                self.assertEqual(automatic_output.getvalue(), manual_output.getvalue())
+                self.assertIn(
+                    f"Drift report published to {paths['live_drift_report']}",
+                    manual_output.getvalue(),
+                )
+                self.assertIn(
+                    "SECURITY DRIFT REPORT",
+                    paths["live_drift_report"].read_text(encoding="utf-8"),
+                )
+                self.assertEqual(
+                    snapshot_directory_state(baseline_path.parent),
+                    snapshot_before,
+                )
+
+    def test_comparison_prints_zero_counts(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                systems = [
+                    make_system("synthetic-linux", "Linux"),
+                    make_system("synthetic-windows", "Windows"),
+                ]
+                write_snapshot_fixture(
+                    paths,
+                    SNAPSHOT_ID_BASELINE,
+                    snapshot=make_snapshot_fixture(
+                        SNAPSHOT_ID_BASELINE,
+                        systems,
+                    ),
+                )
+                write_snapshot_fixture(
+                    paths,
+                    SNAPSHOT_ID_CURRENT,
+                    snapshot=make_snapshot_fixture(
+                        SNAPSHOT_ID_CURRENT,
+                        systems,
+                    ),
+                )
+                output = io.StringIO()
+
+                with block_collectors(), redirect_stdout(output):
+                    result = app.main(["--compare"])
+
+                self.assertEqual(result, 0)
+                self.assertTrue(paths["live_drift_report"].is_file())
+                for expected in (
+                    "NEW systems: 0",
+                    "MISSING systems: 0",
+                    "NEW findings: 0",
+                    "RESOLVED findings: 0",
+                    "PERSISTENT findings: 0",
+                    "UNVERIFIED findings: 0",
+                    "Total raw field changes: 0",
+                ):
+                    with self.subTest(summary=expected):
+                        self.assertIn(expected, output.getvalue())
+
+    def test_insufficient_history_returns_operational_failure(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                stderr = io.StringIO()
+                with (
+                    block_collectors() as collectors,
+                    redirect_stderr(stderr),
+                ):
+                    result = app.main(["--compare"])
+
+                self.assertEqual(result, 1)
+                self.assertIn("At least two snapshots", stderr.getvalue())
+                self.assertFalse((paths["base"] / "output").exists())
+                for collector in collectors.values():
+                    collector.assert_not_called()
+
+    def test_invalid_selected_snapshots_fail_before_comparison(self):
+        cases = ("malformed JSON", "invalid system")
+        for case in cases:
+            with self.subTest(case=case):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    with patched_project_paths(temporary_directory) as paths:
+                        write_snapshot_fixture(paths, SNAPSHOT_ID_BASELINE)
+                        if case == "malformed JSON":
+                            current_path = write_snapshot_fixture(
+                                paths,
+                                SNAPSHOT_ID_CURRENT,
+                                content=b"{",
+                            )
+                        else:
+                            invalid_snapshot = make_snapshot_fixture(
+                                SNAPSHOT_ID_CURRENT,
+                            )
+                            invalid_snapshot["systems"][0][
+                                "disk_free_percent"
+                            ] = True
+                            current_path = write_snapshot_fixture(
+                                paths,
+                                SNAPSHOT_ID_CURRENT,
+                                snapshot=invalid_snapshot,
+                            )
+                        before = snapshot_directory_state(current_path.parent)
+                        previous_report = paths["live_drift_report"]
+                        previous_report.parent.mkdir(parents=True)
+                        previous_report.write_bytes(b"previous synthetic report")
+                        previous_report_contents = previous_report.read_bytes()
+                        comparison = io.StringIO()
+                        stderr = io.StringIO()
+
+                        with (
+                            block_collectors(),
+                            patch.object(app, "compare_systems") as compare,
+                            redirect_stdout(comparison),
+                            redirect_stderr(stderr),
+                        ):
+                            result = app.main(["--compare"])
+
+                        self.assertEqual(result, 1)
+                        compare.assert_not_called()
+                        self.assertTrue(stderr.getvalue())
+                        self.assertIn(
+                            "No new drift report was published.",
+                            stderr.getvalue(),
+                        )
+                        self.assertIn(
+                            "Any previous drift report is not the result "
+                            "of this failed comparison.",
+                            stderr.getvalue(),
+                        )
+                        self.assertNotIn(
+                            "Drift report published to",
+                            comparison.getvalue(),
+                        )
+                        self.assertEqual(
+                            previous_report.read_bytes(),
+                            previous_report_contents,
+                        )
+                        self.assertEqual(
+                            snapshot_directory_state(current_path.parent),
+                            before,
+                        )
+
+    def test_prepublication_failures_preserve_previous_report(self):
+        operations = (
+            ("selection", "select_snapshots", ValueError),
+            ("comparison", "compare_systems", ValueError),
+            ("formatting", "format_drift_report", ValueError),
+            ("publication", "publish_drift_report", OSError),
+        )
+        real_operations = {
+            name: getattr(app, name)
+            for _, name, _ in operations
+        }
+
+        for stage, failing_operation, error_type in operations:
+            with self.subTest(stage=stage):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    with patched_project_paths(temporary_directory) as paths:
+                        self._comparison_pair(paths)
+                        previous_report = paths["live_drift_report"]
+                        previous_report.parent.mkdir(parents=True)
+                        previous_report.write_bytes(b"previous report")
+                        previous_report_contents = previous_report.read_bytes()
+                        snapshot_before = snapshot_directory_state(
+                            snapshot_directory(paths)
+                        )
+                        stdout = io.StringIO()
+                        stderr = io.StringIO()
+                        mocks = {}
+
+                        with ExitStack() as stack:
+                            for _, name, _ in operations:
+                                if name == failing_operation:
+                                    mocked_operation = stack.enter_context(
+                                        patch.object(
+                                            app,
+                                            name,
+                                            side_effect=error_type(
+                                                f"synthetic {stage} failure"
+                                            ),
+                                        )
+                                    )
+                                else:
+                                    mocked_operation = stack.enter_context(
+                                        patch.object(
+                                            app,
+                                            name,
+                                            wraps=real_operations[name],
+                                        )
+                                    )
+                                mocks[name] = mocked_operation
+
+                            with (
+                                block_collectors(),
+                                redirect_stdout(stdout),
+                                redirect_stderr(stderr),
+                            ):
+                                result = app.main([
+                                    "--compare",
+                                    "--baseline",
+                                    SNAPSHOT_ID_BASELINE,
+                                    "--current",
+                                    SNAPSHOT_ID_CURRENT,
+                                ])
+
+                        self.assertEqual(result, 1)
+                        self.assertIn(
+                            f"synthetic {stage} failure",
+                            stderr.getvalue(),
+                        )
+                        self.assertIn(
+                            "No new drift report was published.",
+                            stderr.getvalue(),
+                        )
+                        self.assertIn(
+                            "Any previous drift report is not the result "
+                            "of this failed comparison.",
+                            stderr.getvalue(),
+                        )
+                        self.assertNotIn(
+                            "Drift report published to",
+                            stdout.getvalue(),
+                        )
+                        self.assertEqual(
+                            previous_report.read_bytes(),
+                            previous_report_contents,
+                        )
+                        self.assertEqual(
+                            snapshot_directory_state(snapshot_directory(paths)),
+                            snapshot_before,
+                        )
+                        failing_index = next(
+                            index
+                            for index, (_, name, _) in enumerate(operations)
+                            if name == failing_operation
+                        )
+                        for index, (_, name, _) in enumerate(operations):
+                            if index <= failing_index:
+                                mocks[name].assert_called_once()
+                            else:
+                                mocks[name].assert_not_called()
+
+    def test_postpublication_console_failure_reports_published_state(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                _, _, baseline_path, _ = self._comparison_pair(paths)
+                snapshot_before = snapshot_directory_state(baseline_path.parent)
+                report_path = paths["live_drift_report"]
+                stdout = io.StringIO()
+                stderr = io.StringIO()
+                real_print = print
+
+                def fail_stdout_print(*args, **kwargs):
+                    if kwargs.get("file") is stderr:
+                        return real_print(*args, **kwargs)
+                    raise OSError("synthetic console failure")
+
+                with (
+                    block_collectors(),
+                    redirect_stdout(stdout),
+                    redirect_stderr(stderr),
+                    patch("builtins.print", new=fail_stdout_print),
+                ):
+                    result = app.main(["--compare"])
+
+                self.assertEqual(result, 1)
+                self.assertTrue(report_path.is_file())
+                self.assertIn(
+                    "SECURITY DRIFT REPORT",
+                    report_path.read_text(encoding="utf-8"),
+                )
+                self.assertEqual(stdout.getvalue(), "")
+                self.assertIn("synthetic console failure", stderr.getvalue())
+                self.assertIn(
+                    f"Drift report was published to {report_path} "
+                    "before the subsequent error.",
+                    stderr.getvalue(),
+                )
+                self.assertNotIn(
+                    "No new drift report was published.",
+                    stderr.getvalue(),
+                )
+                self.assertEqual(
+                    snapshot_directory_state(baseline_path.parent),
+                    snapshot_before,
+                )
+
+    def test_manual_comparison_ignores_unrelated_corrupt_snapshot_and_is_read_only(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patched_project_paths(temporary_directory) as paths:
+                unrelated_path = write_snapshot_fixture(
+                    paths,
+                    SNAPSHOT_ID_OLDER,
+                    content=b"unrelated corrupt JSON",
+                )
+                _, _, baseline_path, current_path = self._comparison_pair(paths)
+                snapshot_before = snapshot_directory_state(baseline_path.parent)
+                live_config = paths["base"] / "local" / "live_config.json"
+                live_config.write_text("synthetic config sentinel", encoding="utf-8")
+                live_config_contents = live_config.read_bytes()
+                output = io.StringIO()
+                real_loader = app.load_json_file
+
+                with (
+                    block_collectors() as collectors,
+                    patch.object(
+                        app,
+                        "load_json_file",
+                        wraps=real_loader,
+                    ) as load_json,
+                    redirect_stdout(output),
+                ):
+                    listing_result = app.main(["--list-snapshots"])
+                    comparison_result = app.main([
+                        "--compare",
+                        "--baseline",
+                        SNAPSHOT_ID_BASELINE,
+                        "--current",
+                        SNAPSHOT_ID_CURRENT,
+                    ])
+
+                self.assertEqual(listing_result, 0)
+                self.assertEqual(comparison_result, 0)
+                self.assertIn(SNAPSHOT_ID_OLDER, output.getvalue())
+                self.assertIn(
+                    f"Drift report published to {paths['live_drift_report']}",
+                    output.getvalue(),
+                )
+                loaded_paths = [call.args[0] for call in load_json.call_args_list]
+                self.assertEqual(loaded_paths, [baseline_path, current_path])
+                self.assertNotIn(live_config, loaded_paths)
+                self.assertEqual(unrelated_path.read_bytes(), b"unrelated corrupt JSON")
+                self.assertEqual(snapshot_directory_state(baseline_path.parent), snapshot_before)
+                self.assertEqual(live_config.read_bytes(), live_config_contents)
+                self.assertTrue(paths["live_drift_report"].is_file())
+                self.assertIn(
+                    "SECURITY DRIFT REPORT",
+                    paths["live_drift_report"].read_text(encoding="utf-8"),
+                )
+                for collector in collectors.values():
+                    collector.assert_not_called()
 
 
 class CliRegressionTests(unittest.TestCase):

@@ -1,0 +1,140 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="1200" viewBox="0 0 800 1200">
+  <title>Security Snapshots and Drift Detection Architecture</title>
+  <desc>Live security collection, local snapshot storage, offline comparison, and security drift reporting.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#8b949e" />
+    </marker>
+    <marker id="arrow-gold" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#a8863b" />
+    </marker>
+    <marker id="arrow-purple" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#a78bfa" />
+    </marker>
+  </defs>
+  <rect x="1" y="1" width="798" height="1198" rx="18" fill="#0d1117" stroke="#30363d" />
+  <g font-family="Segoe UI, Arial, sans-serif">
+    <!-- Header -->
+    <text x="400" y="36" fill="#e6edf3" font-size="23" font-weight="bold" text-anchor="middle">Security Snapshots &amp; Drift Detection</text>
+    <text x="400" y="59" fill="#8b949e" font-size="12" letter-spacing="2" text-anchor="middle">HYBRID SECURITY AUTOMATION | v1.2.0</text>
+    <!-- Live snapshot workflow -->
+    <rect x="20" y="82" width="760" height="488" rx="14" fill="#111820" stroke="#30363d" />
+    <text x="400" y="108" fill="#c9d1d9" font-size="15" font-weight="bold" text-anchor="middle">01 | Live Collection and Snapshot Creation</text>
+    <!-- Linux endpoint -->
+    <rect x="45" y="128" width="340" height="96" rx="11" fill="#142d24" stroke="#3b9567" />
+    <g fill="none" stroke="#86efac" stroke-width="1.8">
+      <rect x="65" y="146" width="32" height="20" rx="3" />
+      <rect x="65" y="172" width="32" height="20" rx="3" />
+      <circle cx="72" cy="156" r="1.5" fill="#86efac" />
+      <circle cx="72" cy="182" r="1.5" fill="#86efac" />
+      <path d="M79 156 H90 M79 182 H90" />
+    </g>
+    <text x="113" y="155" fill="#86efac" font-size="17" font-weight="bold">Ubuntu Server</text>
+    <text x="113" y="177" fill="#d1fae5" font-size="12">Bash | SSH | Read-only</text>
+    <text x="113" y="200" fill="#83b49a" font-size="11">UFW status and root disk availability</text>
+    <!-- Windows endpoint -->
+    <rect x="415" y="128" width="340" height="96" rx="11" fill="#142940" stroke="#427cb6" />
+    <g fill="#93c5fd">
+      <path d="M435 148 L451 145 V161 H435 Z" />
+      <path d="M455 144 L473 141 V161 H455 Z" />
+      <path d="M435 165 H451 V182 L435 180 Z" />
+      <path d="M455 165 H473 V184 L455 182 Z" />
+    </g>
+    <text x="490" y="155" fill="#93c5fd" font-size="17" font-weight="bold">Windows 11</text>
+    <text x="490" y="177" fill="#dbeafe" font-size="12">PowerShell Direct | Read-only</text>
+    <text x="490" y="200" fill="#8aafcf" font-size="11">Firewall profiles and C: disk availability</text>
+    <!-- Collected data flow -->
+    <g stroke="#8b949e" stroke-width="1.7" fill="none" marker-end="url(#arrow)">
+      <path d="M215 224 V264" />
+      <path d="M585 224 V264" />
+    </g>
+    <!-- Python analysis -->
+    <rect x="45" y="264" width="710" height="110" rx="12" fill="#342b19" stroke="#a8863b" />
+    <text x="400" y="290" fill="#fde68a" font-size="18" font-weight="bold" text-anchor="middle">Python Analysis Engine</text>
+    <text x="400" y="311" fill="#fef3c7" font-size="13" text-anchor="middle">main.py --live --snapshot</text>
+    <g fill="#ffffff" fill-opacity="0.04" stroke="#a8863b">
+      <rect x="60" y="326" width="216" height="32" rx="6" />
+      <rect x="292" y="326" width="216" height="32" rx="6" />
+      <rect x="524" y="326" width="216" height="32" rx="6" />
+    </g>
+    <g fill="#fef3c7" font-size="12" text-anchor="middle">
+      <text x="168" y="346">Load fresh collector JSON</text>
+      <text x="400" y="346">Validate both systems</text>
+      <text x="632" y="346">Evaluate R1 and R2</text>
+    </g>
+    <!-- Live report first -->
+    <path d="M215 374 V410" stroke="#a8863b" stroke-width="1.7" fill="none" marker-end="url(#arrow-gold)" />
+    <rect x="45" y="410" width="340" height="125" rx="10" fill="#161b22" stroke="#484f58" />
+    <g fill="none" stroke="#c9d1d9" stroke-width="1.7" stroke-linejoin="round">
+      <path d="M65 429 H82 L94 441 V480 H65 Z M82 429 V441 H94" />
+      <path d="M71 450 H88 M71 458 H88 M71 466 H84" />
+    </g>
+    <text x="108" y="440" fill="#e6edf3" font-size="15" font-weight="bold">1. Live Security Report</text>
+    <text x="108" y="461" fill="#c9d1d9" font-size="12">output/live/security_report.txt</text>
+    <text x="108" y="483" fill="#8b949e" font-size="11">Current security assessment</text>
+    <text x="215" y="516" fill="#c9d1d9" font-size="11" text-anchor="middle">Written before snapshot creation</text>
+    <!-- Snapshot creation -->
+    <path d="M585 374 V410" stroke="#a8863b" stroke-width="1.7" fill="none" marker-end="url(#arrow-gold)" />
+    <rect x="415" y="410" width="340" height="125" rx="10" fill="#251e38" stroke="#a78bfa" />
+    <g fill="none" stroke="#c4b5fd" stroke-width="1.7">
+      <circle cx="447" cy="448" r="17" />
+      <path d="M447 437 V448 L455 453" />
+    </g>
+    <text x="477" y="440" fill="#c4b5fd" font-size="15" font-weight="bold">2. Snapshot Creation</text>
+    <text x="477" y="461" fill="#ddd6fe" font-size="12">snapshots.py</text>
+    <text x="435" y="490" fill="#ddd6fe" font-size="11.5">Validated raw system data | Schema v1</text>
+    <text x="435" y="512" fill="#a78bfa" font-size="11">UTC timestamp | Unique ID | No overwrite</text>
+    <!-- Snapshot storage -->
+    <path d="M585 535 V602" stroke="#a78bfa" stroke-width="1.8" fill="none" marker-end="url(#arrow-purple)" />
+    <rect x="75" y="602" width="650" height="110" rx="12" fill="#251e38" stroke="#a78bfa" />
+    <g fill="none" stroke="#c4b5fd" stroke-width="1.8">
+      <ellipse cx="113" cy="630" rx="20" ry="8" />
+      <path d="M93 630 V670 C93 681 133 681 133 670 V630" />
+      <path d="M93 650 C93 661 133 661 133 650" />
+    </g>
+    <text x="155" y="631" fill="#c4b5fd" font-size="17" font-weight="bold">Local Snapshot Storage</text>
+    <text x="155" y="654" fill="#ddd6fe" font-size="13">local/snapshots/&lt;snapshot_id&gt;.json</text>
+    <text x="155" y="677" fill="#a78bfa" font-size="11.5">Private runtime data | Git-ignored | Historical records</text>
+    <text x="155" y="696" fill="#a78bfa" font-size="11">Complete JSON publication without replacing existing snapshots</text>
+    <!-- Offline comparison -->
+    <rect x="20" y="736" width="760" height="372" rx="14" fill="#111820" stroke="#30363d" />
+    <text x="400" y="762" fill="#c9d1d9" font-size="15" font-weight="bold" text-anchor="middle">02 | Offline Historical Comparison</text>
+    <text x="400" y="781" fill="#8b949e" font-size="11" text-anchor="middle">No remote connections or authentication required</text>
+    <g stroke="#a78bfa" stroke-width="1.7" fill="none" marker-end="url(#arrow-purple)">
+      <path d="M215 712 V800" />
+      <path d="M585 712 V800" />
+    </g>
+    <rect x="45" y="800" width="340" height="72" rx="9" fill="#251e38" stroke="#a78bfa" />
+    <text x="215" y="825" fill="#c4b5fd" font-size="15" font-weight="bold" text-anchor="middle">Baseline Snapshot</text>
+    <text x="215" y="848" fill="#ddd6fe" font-size="12" text-anchor="middle">Older validated security state</text>
+    <rect x="415" y="800" width="340" height="72" rx="9" fill="#251e38" stroke="#a78bfa" />
+    <text x="585" y="825" fill="#c4b5fd" font-size="15" font-weight="bold" text-anchor="middle">Current Snapshot</text>
+    <text x="585" y="848" fill="#ddd6fe" font-size="12" text-anchor="middle">Newer validated security state</text>
+    <g stroke="#8b949e" stroke-width="1.7" fill="none" marker-end="url(#arrow)">
+      <path d="M215 872 V902" />
+      <path d="M585 872 V902" />
+    </g>
+    <!-- Drift analysis -->
+    <rect x="45" y="902" width="710" height="116" rx="12" fill="#122d35" stroke="#3b9eb5" />
+    <text x="400" y="927" fill="#67e8f9" font-size="18" font-weight="bold" text-anchor="middle">Security Drift Detection</text>
+    <text x="400" y="947" fill="#bae6fd" font-size="12" text-anchor="middle">main.py --compare | drift.py</text>
+    <text x="400" y="966" fill="#bae6fd" font-size="11.5" text-anchor="middle">Automatic or manual selection | Hostname + OS identity | Reuse R1 and R2</text>
+    <rect x="60" y="980" width="160" height="25" rx="5" fill="#f85149" fill-opacity="0.12" stroke="#f85149" />
+    <text x="140" y="997" fill="#ff7b72" font-size="11" font-weight="bold" text-anchor="middle">NEW</text>
+    <rect x="233" y="980" width="160" height="25" rx="5" fill="#3b9567" fill-opacity="0.15" stroke="#3b9567" />
+    <text x="313" y="997" fill="#86efac" font-size="11" font-weight="bold" text-anchor="middle">RESOLVED</text>
+    <rect x="406" y="980" width="160" height="25" rx="5" fill="#d29922" fill-opacity="0.12" stroke="#d29922" />
+    <text x="486" y="997" fill="#e3b341" font-size="11" font-weight="bold" text-anchor="middle">PERSISTENT</text>
+    <rect x="579" y="980" width="160" height="25" rx="5" fill="#64748b" fill-opacity="0.15" stroke="#64748b" />
+    <text x="659" y="997" fill="#cbd5e1" font-size="11" font-weight="bold" text-anchor="middle">UNVERIFIED</text>
+    <path d="M400 1018 V1040" stroke="#8b949e" stroke-width="1.7" fill="none" marker-end="url(#arrow)" />
+    <!-- Final drift report -->
+    <rect x="75" y="1040" width="650" height="54" rx="9" fill="#161b22" stroke="#484f58" />
+    <text x="400" y="1060" fill="#e6edf3" font-size="15" font-weight="bold" text-anchor="middle">Security Drift Report</text>
+    <text x="400" y="1079" fill="#c9d1d9" font-size="11.5" text-anchor="middle">output/live/drift_report.txt | Atomic replacement | System and finding changes</text>
+    <!-- Footer -->
+    <rect x="28" y="1125" width="744" height="52" rx="8" fill="#161b22" stroke="#30363d" />
+    <text x="400" y="1143" fill="#c9d1d9" font-size="11.5" text-anchor="middle">All snapshot storage and historical comparison run on the central management host.</text>
+    <text x="400" y="1162" fill="#8b949e" font-size="11" text-anchor="middle">Point-in-time security assessment | No continuous monitoring or automatic remediation</text>
+  </g>
+</svg>

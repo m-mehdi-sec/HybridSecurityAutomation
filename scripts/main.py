@@ -5,7 +5,26 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
+from datetime import datetime
 from pathlib import Path
+
+if __package__:
+    from .drift import compare_systems, format_drift_report
+    from .snapshots import (
+        create_snapshot,
+        save_snapshot,
+        validate_snapshot,
+        validate_snapshot_id,
+    )
+else:
+    from drift import compare_systems, format_drift_report
+    from snapshots import (
+        create_snapshot,
+        save_snapshot,
+        validate_snapshot,
+        validate_snapshot_id,
+    )
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -15,6 +34,7 @@ REPORT_FILE = BASE_DIR / "output" / "security_report.txt"
 LINUX_LIVE_FILE = BASE_DIR / "local" / "linux_live.json"
 WINDOWS_LIVE_FILE = BASE_DIR / "local" / "windows_live.json"
 LIVE_REPORT_FILE = BASE_DIR / "output" / "live" / "security_report.txt"
+LIVE_DRIFT_REPORT_FILE = BASE_DIR / "output" / "live" / "drift_report.txt"
 REPARSE_POINT_ATTRIBUTE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
 
@@ -86,6 +106,143 @@ def validate_live_output_path(path, allowed_directory, require_directory=False):
     return canonical_candidate
 
 
+def publish_drift_report(report_text: str) -> Path:
+    """Atomically publish a drift report to its fixed, confined destination."""
+    report_bytes = report_text.encode("utf-8")
+    allowed_directory = Path("output") / "live"
+
+    def validate_destination(require_directory: bool = False) -> Path:
+        destination = validate_live_output_path(
+            LIVE_DRIFT_REPORT_FILE,
+            allowed_directory,
+            require_directory=require_directory,
+        )
+        try:
+            destination_stat = destination.lstat()
+        except FileNotFoundError:
+            return destination
+        if _is_redirected_path(destination):
+            raise ValueError(f"Unsafe redirected drift report: {destination}")
+        if not stat.S_ISREG(destination_stat.st_mode):
+            raise ValueError(
+                f"Drift report destination is not a regular file: {destination}"
+            )
+        return destination
+
+    destination = validate_destination()
+    for directory in (
+        BASE_DIR / "output",
+        BASE_DIR / "output" / "live",
+    ):
+        validate_destination()
+        if _is_redirected_path(directory):
+            raise ValueError(f"Unsafe redirected drift report directory: {directory}")
+        try:
+            directory_stat = directory.lstat()
+        except FileNotFoundError:
+            validate_live_output_path(
+                LIVE_DRIFT_REPORT_FILE,
+                allowed_directory,
+            )
+            directory.mkdir()
+        else:
+            if not stat.S_ISDIR(directory_stat.st_mode):
+                raise ValueError(
+                    f"Drift report parent is not a directory: {directory}"
+                )
+        validate_destination()
+
+    destination = validate_destination(require_directory=True)
+    temporary_path = None
+    published = False
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            prefix=".drift_report.",
+            suffix=".tmp",
+            dir=destination.parent,
+            delete=False,
+        ) as temporary_file:
+            temporary_path = Path(temporary_file.name)
+            written_bytes = temporary_file.write(report_bytes)
+            if written_bytes != len(report_bytes):
+                raise OSError("Incomplete write of temporary drift report.")
+            temporary_file.flush()
+
+        validate_live_output_path(
+            temporary_path,
+            allowed_directory,
+            require_directory=True,
+        )
+        temporary_stat = temporary_path.lstat()
+        if _is_redirected_path(temporary_path):
+            raise ValueError(
+                f"Unsafe redirected temporary drift report: {temporary_path}"
+            )
+        if not stat.S_ISREG(temporary_stat.st_mode):
+            raise ValueError(
+                f"Temporary drift report is not a regular file: {temporary_path}"
+            )
+
+        destination = validate_destination(require_directory=True)
+        os.replace(temporary_path, destination)
+        published = True
+    finally:
+        if temporary_path is not None and not published:
+            active_exception = sys.exc_info()[1]
+            try:
+                temporary_path.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError as cleanup_error:
+                if active_exception is None:
+                    raise
+                cleanup_message = (
+                    "Failed to clean up temporary drift report "
+                    f"{temporary_path}: {cleanup_error}"
+                )
+                try:
+                    sys.stderr.write(f"Warning: {cleanup_message}\n")
+                except (OSError, ValueError):
+                    add_note = getattr(active_exception, "add_note", None)
+                    if add_note is not None:
+                        add_note(cleanup_message)
+
+    return destination
+
+
+def prepare_snapshot_destination(snapshot_id: str) -> Path:
+    """Create and validate the confined destination for a snapshot file."""
+    validate_snapshot_id(snapshot_id)
+
+    local_directory = BASE_DIR / "local"
+    snapshot_directory = local_directory / "snapshots"
+    destination = snapshot_directory / f"{snapshot_id}.json"
+
+    # Validate the intended path before creating either directory.
+    validate_live_output_path(destination, "local")
+
+    for directory in (local_directory, snapshot_directory):
+        if _is_redirected_path(directory):
+            raise ValueError(f"Unsafe redirected snapshot directory: {directory}")
+        try:
+            directory_stat = directory.lstat()
+        except FileNotFoundError:
+            validate_live_output_path(destination, "local")
+            directory.mkdir()
+        else:
+            if not stat.S_ISDIR(directory_stat.st_mode):
+                raise ValueError(
+                    f"Snapshot path component is not a directory: {directory}"
+                )
+        validate_live_output_path(destination, "local")
+
+    return validate_live_output_path(
+        destination,
+        snapshot_directory.relative_to(BASE_DIR),
+    )
+
+
 def load_json_file(path):
     # json.load() reads and parses JSON directly from an open file.
     with path.open("r", encoding="utf-8") as json_file:
@@ -128,6 +285,128 @@ def validate_system(system):
         raise ValueError(
             "disk_free_percent must be an int or float between 0 and 100."
         )
+
+
+def load_snapshot(snapshot_id: str) -> dict[str, object]:
+    """Load and fully validate one snapshot selected by its ID."""
+    validate_snapshot_id(snapshot_id)
+
+    snapshot_path = (
+        BASE_DIR / "local" / "snapshots" / f"{snapshot_id}.json"
+    )
+    validated_path = validate_live_output_path(
+        snapshot_path,
+        Path("local") / "snapshots",
+        require_directory=True,
+    )
+
+    snapshot_stat = validated_path.lstat()
+    if _is_redirected_path(validated_path):
+        raise ValueError(f"Unsafe redirected snapshot file: {validated_path}")
+    if not stat.S_ISREG(snapshot_stat.st_mode):
+        raise ValueError("Snapshot path is not a regular file.")
+
+    snapshot = load_json_file(validated_path)
+    validate_snapshot(snapshot)
+    if snapshot["snapshot_id"] != snapshot_id:
+        raise ValueError("Snapshot ID does not match the requested ID.")
+
+    for system in snapshot["systems"]:
+        validate_system(system)
+
+    return snapshot
+
+
+def discover_snapshot_ids() -> list[str]:
+    """Return IDs for validly named snapshot files in the confined directory."""
+    snapshot_directory = BASE_DIR / "local" / "snapshots"
+    allowed_directory = Path("local") / "snapshots"
+    project_root = BASE_DIR.resolve(strict=True)
+    if not project_root.is_dir():
+        raise ValueError("The project root is not a directory.")
+
+    for directory in (BASE_DIR / "local", snapshot_directory):
+        if _is_redirected_path(directory):
+            raise ValueError(f"Unsafe redirected snapshot directory: {directory}")
+        try:
+            directory_stat = directory.lstat()
+        except FileNotFoundError:
+            return []
+        if not stat.S_ISDIR(directory_stat.st_mode):
+            raise ValueError(f"Snapshot path is not a directory: {directory}")
+        canonical_directory = directory.resolve(strict=True)
+        if not _path_is_within(canonical_directory, project_root):
+            raise ValueError(
+                f"Snapshot directory resolves outside the project: {directory}"
+            )
+
+    snapshot_ids = []
+    for candidate in snapshot_directory.iterdir():
+        candidate_name = candidate.name
+        if candidate_name.casefold().endswith(".tmp"):
+            continue
+        if not candidate_name.casefold().endswith(".json"):
+            continue
+
+        snapshot_id = candidate_name[:-len(".json")]
+        validate_snapshot_id(snapshot_id)
+        if candidate_name != f"{snapshot_id}.json":
+            raise ValueError(
+                f"Snapshot filename must use the exact form "
+                f"{snapshot_id}.json."
+            )
+
+        candidate_stat = candidate.lstat()
+        if _is_redirected_path(candidate):
+            raise ValueError(f"Unsafe redirected snapshot file: {candidate}")
+        if not stat.S_ISREG(candidate_stat.st_mode):
+            raise ValueError(f"Snapshot path is not a regular file: {candidate}")
+
+        validate_live_output_path(
+            candidate,
+            allowed_directory,
+            require_directory=True,
+        )
+        snapshot_ids.append(snapshot_id)
+
+    return sorted(snapshot_ids)
+
+
+def select_snapshots(
+    baseline_id: str | None = None,
+    current_id: str | None = None,
+) -> tuple[dict[str, object], dict[str, object]]:
+    """Load a chronological snapshot pair automatically or by explicit IDs."""
+    if baseline_id is None and current_id is None:
+        snapshot_ids = discover_snapshot_ids()
+        if len(snapshot_ids) < 2:
+            raise ValueError(
+                "At least two snapshots are required for comparison."
+            )
+        baseline_id, current_id = snapshot_ids[-2:]
+    else:
+        if baseline_id is None or current_id is None:
+            raise ValueError(
+                "Both baseline and current snapshot IDs must be supplied."
+            )
+        validate_snapshot_id(baseline_id)
+        validate_snapshot_id(current_id)
+        if baseline_id >= current_id:
+            raise ValueError(
+                "The baseline snapshot ID must be older than the current ID."
+            )
+
+    baseline_snapshot = load_snapshot(baseline_id)
+    current_snapshot = load_snapshot(current_id)
+    return baseline_snapshot, current_snapshot
+
+
+def _format_snapshot_timestamp(snapshot_id: str) -> str:
+    """Format a validated UTC snapshot ID as an ISO timestamp."""
+    return datetime.strptime(
+        snapshot_id,
+        "%Y%m%dT%H%M%S%fZ",
+    ).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def analyze_system(system):
@@ -280,9 +559,117 @@ def main(argv=None):
         action="store_true",
         help="Collect live Linux and Windows system data before analysis.",
     )
+    mode_group.add_argument(
+        "--list-snapshots",
+        action="store_true",
+        help="List available historical snapshots.",
+    )
+    mode_group.add_argument(
+        "--compare",
+        action="store_true",
+        help="Compare two historical snapshots.",
+    )
+    parser.add_argument(
+        "--snapshot",
+        action="store_true",
+        help="Save a validated snapshot; requires --live.",
+    )
+    parser.add_argument(
+        "--baseline",
+        metavar="ID",
+        help="Baseline snapshot ID for --compare.",
+    )
+    parser.add_argument(
+        "--current",
+        metavar="ID",
+        help="Current snapshot ID for --compare.",
+    )
     args = parser.parse_args(argv)
+    if args.snapshot and not args.live:
+        parser.error("--snapshot requires --live.")
+    if (args.baseline is not None or args.current is not None) and not args.compare:
+        parser.error("--baseline and --current require --compare.")
+    if args.compare and ((args.baseline is None) != (args.current is None)):
+        parser.error("--compare requires both --baseline and --current.")
+
+    for option, snapshot_id in (
+        ("--baseline", args.baseline),
+        ("--current", args.current),
+    ):
+        if snapshot_id is not None:
+            try:
+                validate_snapshot_id(snapshot_id)
+            except ValueError as error:
+                parser.error(f"{option} must be a valid snapshot ID: {error}")
+
+    if (
+        args.baseline is not None
+        and args.current is not None
+        and args.baseline >= args.current
+    ):
+        parser.error(
+            "--baseline must be strictly older than --current."
+        )
+
+    drift_report_destination: Path | None = None
+    live_report_written = False
 
     try:
+        if args.list_snapshots:
+            snapshot_ids = discover_snapshot_ids()
+            print(
+                "Snapshot IDs and timestamps (UTC); contents are not "
+                "fully validated during listing:"
+            )
+            if not snapshot_ids:
+                print("No snapshot files found.")
+                return 0
+
+            for snapshot_id in snapshot_ids:
+                timestamp = _format_snapshot_timestamp(snapshot_id)
+                print(f"{snapshot_id} | {timestamp}")
+            return 0
+
+        if args.compare:
+            baseline_snapshot, current_snapshot = select_snapshots(
+                args.baseline,
+                args.current,
+            )
+            comparison = compare_systems(
+                baseline_snapshot["systems"],
+                current_snapshot["systems"],
+                analyze_system,
+            )
+            report_text = format_drift_report(
+                baseline_snapshot,
+                current_snapshot,
+                comparison,
+            )
+            drift_report_destination = publish_drift_report(report_text)
+
+            print(
+                f"Baseline: {baseline_snapshot['snapshot_id']} "
+                f"({baseline_snapshot['captured_at']})"
+            )
+            print(
+                f"Current: {current_snapshot['snapshot_id']} "
+                f"({current_snapshot['captured_at']})"
+            )
+
+            system_counts = comparison["summary"]["systems"]
+            finding_counts = comparison["summary"]["findings"]
+            print("Comparison summary:")
+            print(f"MATCHED systems: {system_counts['MATCHED']}")
+            print(f"NEW systems: {system_counts['NEW']}")
+            print(f"MISSING systems: {system_counts['MISSING']}")
+            print(f"NEW findings: {finding_counts['NEW']}")
+            print(f"RESOLVED findings: {finding_counts['RESOLVED']}")
+            print(f"PERSISTENT findings: {finding_counts['PERSISTENT']}")
+            print(f"UNVERIFIED findings: {finding_counts['UNVERIFIED']}")
+            print(f"Total raw field changes: {len(comparison['raw_changes'])}")
+            print(f"Drift report published to {drift_report_destination}")
+            return 0
+
         if args.live:
             clear_live_outputs()
             linux_systems = collect_linux_live_data()
@@ -368,6 +755,17 @@ def main(argv=None):
             "\n".join(report_lines) + "\n",
             encoding="utf-8",
         )
+        live_report_written = args.live
+
+        if args.snapshot:
+            snapshot = create_snapshot(systems)
+            validate_snapshot(snapshot)
+            snapshot_id = snapshot["snapshot_id"]
+            if not isinstance(snapshot_id, str):
+                raise ValueError("Generated snapshot ID must be a string.")
+            snapshot_destination = prepare_snapshot_destination(snapshot_id)
+            save_snapshot(snapshot, snapshot_destination)
+            print(f"Snapshot {snapshot_id} saved successfully.")
 
         print(
             f"Analyzed {len(systems)} systems and created "
@@ -408,6 +806,25 @@ def main(argv=None):
         print(f"Error: invalid data: {exc}", file=sys.stderr)
     except TypeError as exc:
         print(f"Error: unexpected data type: {exc}", file=sys.stderr)
+
+    if args.compare:
+        if drift_report_destination is not None:
+            print(
+                f"Drift report was published to {drift_report_destination} "
+                "before the subsequent error.",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                "No new drift report was published. Any previous drift report "
+                "is not the result of this failed comparison.",
+                file=sys.stderr,
+            )
+    elif args.snapshot and live_report_written:
+        print(
+            "Security report was updated before the subsequent error.",
+            file=sys.stderr,
+        )
 
     return 1
 

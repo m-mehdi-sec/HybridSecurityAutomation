@@ -2,7 +2,7 @@
 
 A hybrid security automation toolkit integrating Bash, PowerShell,
 and Python for simulated and live security data collection,
-validation, rule-based analysis, and structured reporting.
+validation, rule-based analysis, historical security snapshots, and drift reporting.
 
 ## Project Overview
 
@@ -10,7 +10,7 @@ HybridSecurityAutomation demonstrates how multiple scripting
 languages can work together through a shared JSON data contract
 to support centralized security analysis.
 
-The toolkit provides three execution modes:
+The toolkit provides three collection modes:
 
 | Mode | Data Source | Collection Method |
 |---|---|---|
@@ -26,6 +26,11 @@ validation, rule-based analysis, error handling, and reporting.
 Version 1.1.0 extends the original simulated implementation
 with on-demand, read-only collection from real Linux and
 Windows systems in a Microsoft Hyper-V lab.
+
+Version 1.2.0 adds local security snapshots and offline
+drift detection, enabling historical comparison of
+validated security states without reconnecting to
+the monitored systems.
 
 No automatic remediation or security configuration changes
 are performed.
@@ -49,6 +54,14 @@ are performed.
 - Output path validation and stale live output cleanup
 - Error handling with non-zero exit codes
 - Automated unit and integration testing
+- Versioned JSON security snapshots with UTC timestamps
+- Snapshot discovery and historical data validation
+- Automatic and manual snapshot comparison
+- Detection of new, resolved, persistent, and unverified findings
+- Detection of system and raw security field changes
+- Atomic snapshot publication without overwriting existing snapshots
+- Atomic replacement of the security drift report
+- Offline historical analysis without remote authentication
 - No external Python dependencies
 
 ## Architecture and Data Flow
@@ -82,6 +95,26 @@ the security rules and generating a separate live report.
 OPNsense provides supporting lab infrastructure and is not
 a monitored endpoint.
 
+### Security Snapshots and Drift Detection
+
+![Drift Detection Architecture](assets/drift-detection-architecture.svg)
+
+After successful live collection, validation, analysis, and
+security report writing, the optional snapshot workflow
+stores the validated raw system data locally.
+
+The [snapshot module](scripts/snapshots.py) handles snapshot
+creation, metadata validation, and publication without
+overwriting existing snapshots.
+
+Historical comparison loads and validates two snapshots
+before passing their system data to the
+[drift detection module](scripts/drift.py).
+
+The comparison reuses the existing security rules and
+generates a separate security drift report. No new remote
+collection or authentication is required.
+
 ## Project Structure
 
 ```text
@@ -90,6 +123,7 @@ HybridSecurityAutomation/
 │   ├── file-based-architecture.svg
 │   ├── direct-integration-architecture.svg
 │   ├── live-collection-architecture.svg
+│   ├── drift-detection-architecture.svg
 │   └── linkedin.svg
 ├── input/
 │   ├── linux.json
@@ -99,17 +133,24 @@ HybridSecurityAutomation/
 │   ├── collect_windows.ps1
 │   ├── collect_linux_live.sh
 │   ├── collect_windows_live.ps1
-│   └── main.py
+│   ├── main.py
+│   ├── snapshots.py
+│   └── drift.py
 ├── tests/
-│   └── test_main.py
+│   ├── test_main.py
+│   ├── test_snapshots.py
+│   └── test_drift.py
 ├── local/
 │   ├── live_config.json
 │   ├── linux_live.json
-│   └── windows_live.json
+│   ├── windows_live.json
+│   └── snapshots/
+│       └── <snapshot_id>.json
 ├── output/
 │   ├── security_report.txt
 │   └── live/
-│       └── security_report.txt
+│       ├── security_report.txt
+│       └── drift_report.txt
 ├── DEVELOPMENT.md
 ├── .gitignore
 └── README.md
@@ -131,7 +172,11 @@ are generated at runtime.
 | [collect_linux_live.sh](scripts/collect_linux_live.sh) | Collects real Linux security data through SSH |
 | [collect_windows_live.ps1](scripts/collect_windows_live.ps1) | Collects real Windows security data through PowerShell Direct |
 | [main.py](scripts/main.py) | Orchestration, validation, analysis, and reporting |
-| [test_main.py](tests/test_main.py) | Automated tests using synthetic data and mocked subprocesses |
+| [snapshots.py](scripts/snapshots.py) | Snapshot creation, validation, and secure publication |
+| [drift.py](scripts/drift.py) | Historical comparison and drift report formatting |
+| [test_main.py](tests/test_main.py) | Orchestration, CLI, validation, and integration tests |
+| [test_snapshots.py](tests/test_snapshots.py) | Snapshot creation, validation, and persistence tests |
+| [test_drift.py](tests/test_drift.py) | System comparison, finding transitions, and report formatting tests |
 | [linux.json](input/linux.json) | Simulated Linux system data |
 | [windows.json](input/windows.json) | Simulated Windows system data |
 | [DEVELOPMENT.md](DEVELOPMENT.md) | Development process, issues, resolutions, and technical verification |
@@ -155,7 +200,7 @@ collection workflow.
 
 ## JSON Data Contract
 
-All execution modes use the same JSON data contract.
+All collection modes use the same system-level JSON data contract.
 
 Each data source returns a JSON array containing system objects.
 
@@ -382,6 +427,78 @@ Live collection does not modify firewall settings, user
 accounts, disk configurations, or other target security
 settings.
 
+### Create a Security Snapshot
+
+Run live collection with snapshot creation enabled:
+
+```powershell
+python scripts/main.py --live --snapshot
+```
+
+The normal live security report is written first.
+A snapshot is then created from the validated system data,
+not from the generated report.
+
+Snapshots are stored in:
+
+```text
+local/snapshots/<snapshot_id>.json
+```
+
+Each snapshot contains:
+
+| Field | Description |
+|---|---|
+| schema_version | Snapshot format version (integer 1) |
+| snapshot_id | UTC-based identifier with microsecond precision |
+| captured_at | UTC capture completion timestamp |
+| source | Live collection |
+| systems | Validated Linux and Windows system objects |
+
+Snapshots contain raw system data rather than previously
+calculated findings. Security rules are evaluated again
+during historical comparison.
+
+Existing snapshots are not overwritten. Snapshot publication
+uses a temporary file and an atomic no-overwrite operation
+on a filesystem supporting hard links.
+
+### List Available Snapshots
+
+```powershell
+python scripts/main.py --list-snapshots
+```
+
+The command lists available snapshot IDs and UTC timestamps.
+Listing checks candidate filenames and paths but does not
+fully validate snapshot contents.
+
+### Automatic Drift Comparison
+
+```powershell
+python scripts/main.py --compare
+```
+
+The two latest available snapshot IDs are selected
+automatically. Both snapshots must pass validation before
+comparison. Invalid selected snapshots cause the operation
+to fail rather than silently selecting older snapshots.
+
+### Manual Drift Comparison
+
+```powershell
+python scripts/main.py --compare --baseline 20260101T090000000000Z --current 20260101T110000000000Z
+```
+
+The snapshot IDs above are illustrative. Replace them with
+IDs returned by the snapshot listing command.
+
+The baseline must be older than the current snapshot.
+Both IDs must be supplied when using manual selection.
+
+Historical comparison does not require the target systems
+to be running.
+
 ### Command-Line Options
 
 ```powershell
@@ -394,7 +511,21 @@ python scripts/main.py --help
 | `python scripts/main.py --direct` | Direct |
 | `python scripts/main.py --live` | Live |
 
-The `--direct` and `--live` arguments are mutually exclusive.
+Additional snapshot and comparison commands:
+
+| Command | Purpose |
+|---|---|
+| `python scripts/main.py --live --snapshot` | Live collection and snapshot creation |
+| `python scripts/main.py --list-snapshots` | List historical snapshot IDs |
+| `python scripts/main.py --compare` | Compare the two latest snapshots |
+| `python scripts/main.py --compare --baseline ID --current ID` | Compare selected snapshots |
+
+The `--direct`, `--live`, `--list-snapshots`, and `--compare`
+arguments are mutually exclusive.
+
+The `--snapshot` modifier requires `--live`.
+The `--baseline` and `--current` modifiers require `--compare`
+and must be supplied together.
 
 ### View the Reports
 
@@ -409,6 +540,72 @@ Live analysis:
 ```powershell
 Get-Content output/live/security_report.txt
 ```
+
+Historical drift analysis:
+
+```powershell
+Get-Content output/live/drift_report.txt
+```
+
+## Security Drift Detection
+
+Security drift detection compares validated system states
+from two different collection runs.
+
+Systems are matched using their case-insensitive hostname
+and operating system.
+
+### System Classification
+
+| Status | Meaning |
+|---|---|
+| MATCHED | System exists in both snapshots |
+| NEW | System exists only in the current snapshot |
+| MISSING | System exists only in the baseline snapshot |
+
+### Finding Classification
+
+| Status | Meaning |
+|---|---|
+| NEW | Finding appears in the current snapshot |
+| RESOLVED | Finding no longer exists on a matched system |
+| PERSISTENT | Finding exists in both snapshots |
+| UNVERIFIED | Previous finding belongs to a missing system |
+
+A missing system is not automatically considered secure.
+Its previous findings remain unverified.
+
+### Raw Security Changes
+
+The comparison also identifies changes to the following
+fields on matched systems:
+
+- Firewall status
+- Free disk space percentage
+
+Raw changes are reported even when they do not trigger
+a new security finding.
+
+### Security Drift Report
+
+The report is generated at:
+
+```text
+output/live/drift_report.txt
+```
+
+The report contains six sections:
+
+1. Snapshot Information
+2. Executive Summary
+3. System Status
+4. Security Findings
+5. Raw Security Changes
+6. Analysis Limitations
+
+The report is published using a temporary file and atomic
+replacement. A failed comparison before publication does
+not replace the previous drift report.
 
 ## Expected Security Report
 
@@ -608,6 +805,27 @@ and two WARNING findings.
 The integrated live workflow successfully analyzed
 two real systems.
 
+### v1.2.0 Final Verification
+
+| Verification | Result |
+|---|---|
+| Automated test suite | 159 passed |
+| File-based regression | Passed |
+| Direct integration regression | Passed |
+| Live snapshot collection | Passed |
+| Snapshot listing | Passed |
+| Automatic historical comparison | Passed |
+| Manual historical comparison | Passed |
+| Automatic and manual report consistency | Matching SHA-256 hashes |
+
+Two live snapshots were collected from Windows 11 and
+Ubuntu Server. Historical comparison identified two
+matched systems and one persistent finding, with no
+raw field changes between the two collection runs.
+
+New, resolved, persistent, and unverified finding
+transitions were also verified using synthetic test data.
+
 ## Error Handling
 
 The analysis engine handles:
@@ -647,6 +865,26 @@ successful current assessment. Partial collection files
 may remain, and an early cleanup or validation failure
 may leave previous outputs in place.
 
+Snapshot and comparison operations also reject invalid
+snapshot IDs, malformed or incompatible snapshots, unsafe
+storage paths, and invalid chronological ordering.
+
+If snapshot creation fails after the live security report
+has been written, the application explicitly reports that
+the security report was updated before the subsequent error.
+
+If temporary snapshot-file cleanup fails after an original
+operation failure, a warning or exception note is attempted
+without replacing the original exception.
+
+A cleanup failure after successful snapshot publication
+may leave a valid snapshot and a temporary file while
+the command returns a non-zero exit code.
+
+A failed comparison before drift report publication leaves
+any previous drift report unchanged. Such a report does
+not represent the failed comparison.
+
 Always verify the process exit code before using a report.
 
 ## Limitations
@@ -671,7 +909,7 @@ Always verify the process exit code before using a report.
 - Redirected path rejection was tested in the Python engine.
   Standalone collector tests verified output directory
   restrictions, not every possible redirected path scenario.
-- Report writing is not atomic; a write failure could
+- Standard security report writing is not atomic; a write failure could
   leave an incomplete report.
 - Automated tests mock remote collector execution.
   Actual remote connectivity was verified separately.
@@ -679,8 +917,21 @@ Always verify the process exit code before using a report.
   to live mode.
 - Runtime verification was performed on the documented
   Windows-based lab environment.
-- No automatic remediation, historical snapshots,
-  or security drift detection is implemented in v1.1.0.
+- No automatic remediation or continuous monitoring is implemented.
+- Linux firewall evaluation reflects UFW status, not every
+  possible Linux firewall backend.
+- Snapshots represent individual collection runs, not an
+  atomic simultaneous capture of both endpoints.
+- Changes between collection runs may remain undetected.
+- Historical findings are recalculated using the current rules.
+- Hostname and OS identity cannot reliably distinguish a
+  renamed system from a removed or replacement system.
+- Snapshot storage does not provide encryption, cryptographic
+  authenticity verification, or automatic retention management.
+- Git exclusion is not a substitute for filesystem access control.
+- Snapshot publication requires filesystem hard-link support.
+- Atomic publication does not guarantee crash durability or
+  protection against concurrent filesystem manipulation.
 
 ## Version History and Roadmap
 
@@ -688,14 +939,11 @@ Always verify the process exit code before using a report.
 |---|---|---|
 | v1.0.0 | Simulated file-based and direct integration | Completed |
 | v1.1.0 | Live collection, security safeguards, and automated testing | Completed |
-| v1.2.0 | Security snapshots and drift detection | Planned |
+| v1.2.0 | Security snapshots and drift detection | Completed |
 
-The planned next version will focus on storing security
-state snapshots locally and comparing system states
-between successful collection runs.
-
-Planned functionality is not part of the current
-implementation.
+Version 1.2.0 completes the planned project scope by adding
+historical security state comparison while preserving
+the original collection and analysis workflows.
 
 ## Development
 
